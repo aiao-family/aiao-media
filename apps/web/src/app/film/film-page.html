@@ -82,11 +82,13 @@
         <p id="film-style-help">{{ styleDescription() }}</p>
       </div>
       <label class="film-toggle" for="film-narration">
+        <!-- 不用 ngModel：它晚一步才恢复可用，生成停下时焦点放不上来 -->
         <input
           id="film-narration"
+          #narration
+          [checked]="project.narration"
           [disabled]="voices()?.generating() ?? false"
-          [ngModel]="project.narration"
-          (ngModelChange)="setNarration($event)"
+          (change)="setNarration(narration.checked)"
           type="checkbox"
         />
         使用配音。每个镜头的时长跟着配音走，不用时按手动时长。

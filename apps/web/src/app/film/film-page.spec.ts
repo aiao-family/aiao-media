@@ -798,6 +798,16 @@ describe('成片工程页面', () => {
       vi.spyOn(window, 'confirm').mockReturnValue(true);
     });
     afterEach(() => Reflect.deleteProperty(navigator, 'locks'));
+    /** 停住平台的这一句，`release` 以后才有结果。 */
+    function hold(platform: ReturnType<typeof fakePlatform>, text: string) {
+      let release = () => undefined as void;
+      const held = new Promise<void>(resolve => (release = resolve));
+      platform.answer(text, async accept => {
+        await accept();
+        await held;
+      });
+      return () => release();
+    }
     const seconds = (shot: HTMLElement) => shot.querySelector<HTMLInputElement>('input[type=number]');
 
     it('没有登录时说明要登录，照常编辑，不访问平台', async () => {
@@ -954,6 +964,101 @@ describe('成片工程页面', () => {
         expect(page.element.textContent).not.toContain('工程已经改成不用配音');
       });
 
+      it.each([
+        [
+          '换了声音',
+          { speaker: { ...speaker, voiceId: 'onyx' } },
+          '工程的声音已经换过。还有 2 段没有生成，也没有扣积分。'
+        ],
+        [
+          '改过文案',
+          film(9, '新甲', '新乙'),
+          '有 2 段的文案已经改过或删掉，没有生成，也没有扣积分。请看过最新的内容，再点一次。'
+        ],
+        ['只剩一个镜头', { shots: film(9, '甲').shots }, '有 1 段的文案已经改过或删掉，没有生成，也没有扣积分。'],
+        ['改成不用配音', { narration: false }, '工程已经改成不用配音。还有 2 段没有生成，也没有扣积分。'],
+        ['删掉了工程', null, '成片工程还没有保存，请先处理冲突']
+      ])('问要不要花积分的时候，那边%s：按旧内容的一段都不提交，说明原因', async (name, change, reason) => {
+        const platform = fakePlatform();
+        const source = fakeStore(2);
+        const opened = { ...film(9, '甲', '乙'), speaker };
+        source.saved.set(uuid(9), { project: opened, revision: 1 });
+        const page = await rig(source, true);
+        await page.press('打开 甲');
+        vi.mocked(window.confirm).mockImplementation(() => {
+          if (change) source.saved.set(uuid(9), { project: { ...opened, ...change, speaker, ...change }, revision: 2 });
+          else source.saved.delete(uuid(9));
+          return true;
+        });
+        page.button('生成配音（2 段，共 4 积分）').focus();
+        await page.press('生成配音（2 段，共 4 积分）');
+        await page.settle();
+        expect(window.confirm).toHaveBeenCalledOnce();
+        expect(platform.submitted()).toEqual(name === '只剩一个镜头' ? ['甲'] : []);
+        expect(page.element.textContent).toContain(reason);
+        // 剩下的都做好了，就不用再点
+        if (name === '只剩一个镜头') expect(page.element.textContent).not.toContain('再点一次');
+        // 配音面板收起来以后，焦点不掉到页面开头
+        if (name === '改成不用配音') expect(document.activeElement?.id).toBe('film-narration');
+        else expect(document.activeElement).not.toBe(document.body);
+      });
+
+      it('那边已经把配音都做好了：这边再点生成，说清没有扣积分', async () => {
+        const platform = fakePlatform();
+        const source = fakeStore(2);
+        source.saved.set(uuid(9), { project: { ...film(9, '甲', '乙'), speaker }, revision: 1 });
+        const a = await rig(source, true);
+        const b = await rig(source, true);
+        await a.press('打开 甲');
+        await b.press('打开 甲');
+        await b.press('生成配音（2 段，共 4 积分）');
+        await b.settle();
+        await b.save();
+        vi.mocked(window.confirm).mockClear();
+        await a.press('生成配音（2 段，共 4 积分）');
+        await a.settle();
+        expect(window.confirm).not.toHaveBeenCalled();
+        expect(platform.submitted()).toEqual(['甲', '乙']);
+        expect(a.element.textContent).toContain('已经用上以前生成的配音，没有扣积分。');
+      });
+
+      it('那边只做好了这一段：这边点「只配这一段」，也说清没有扣积分', async () => {
+        const platform = fakePlatform();
+        const source = fakeStore(2);
+        source.saved.set(uuid(9), { project: { ...film(9, '甲', '乙'), speaker }, revision: 1 });
+        const a = await rig(source, true);
+        const b = await rig(source, true);
+        await a.press('打开 甲');
+        await b.press('打开 甲');
+        await b.press('只配这一段，第 2 个镜头');
+        await b.settle();
+        await b.save();
+        await a.press('只配这一段，第 2 个镜头');
+        await a.settle();
+        expect(platform.submitted()).toEqual(['乙']);
+        expect(a.element.textContent).toContain('已经用上以前生成的配音，没有扣积分。');
+        expect(a.button('生成配音（1 段，共 2 积分）')).toBeTruthy();
+      });
+
+      it('那边正在生成同样的配音：这边再点生成，说清没有再提交，做完两边都有', async () => {
+        const platform = fakePlatform();
+        const release = hold(platform, '甲');
+        const source = fakeStore(1);
+        source.saved.set(uuid(9), { project: { ...film(9, '甲'), speaker }, revision: 1 });
+        const a = await rig(source, true);
+        const b = await rig(source, true);
+        await a.press('打开 甲');
+        await b.press('打开 甲');
+        await b.press('生成配音（1 段，共 2 积分）');
+        await a.press('生成配音（1 段，共 2 积分）');
+        expect(a.element.textContent).toContain('别处已经提交过这些配音，这次没有再提交，也没有扣积分。');
+        release();
+        await b.settle();
+        await a.settle();
+        expect(platform.submitted()).toEqual(['甲']);
+        expect(a.shots()[0].textContent).toContain('已有配音');
+      });
+
       it('删掉了工程：不提交，留在这里由用户决定', async () => {
         const { platform, source, page } = await outdated({ ...film(9, '甲'), speaker }, null);
         await page.press('生成配音（1 段，共 2 积分）');
@@ -1011,16 +1116,6 @@ describe('成片工程页面', () => {
       expect(page.button('生成配音（1 段，共 2 积分）').disabled).toBe(false);
     });
 
-    /** 停住平台的这一句，`release` 以后才有结果。 */
-    function hold(platform: ReturnType<typeof fakePlatform>, text: string) {
-      let release = () => undefined as void;
-      const held = new Promise<void>(resolve => (release = resolve));
-      platform.answer(text, async accept => {
-        await accept();
-        await held;
-      });
-      return () => release();
-    }
     const narration = (page: Awaited<ReturnType<typeof rig>>) =>
       page.element.querySelector<HTMLInputElement>('#film-narration')!;
     const status = (page: Awaited<ReturnType<typeof rig>>) =>
@@ -1112,14 +1207,51 @@ describe('成片工程页面', () => {
         await a.press('生成配音（3 段，共 6 积分）');
         const { project, revision } = source.saved.get(uuid(9))!;
         source.saved.set(uuid(9), { project: { ...project, ...change }, revision: revision + 1 });
+        const text = a.shots()[1].querySelector('textarea')!;
+        text.focus();
         release();
         await a.settle();
         await a.save();
         expect(platform.submitted()).toEqual(['甲']);
         expect(a.component.status()).toBe('saved');
+        // 正在写文案，焦点不抢过来
+        expect(document.activeElement).toBe(text);
         const alert = a.element.querySelector('[role=alert]')!.textContent!;
         expect(alert).toContain(reason);
         expect(alert).toMatch(/还有 [23] 段没有生成，也没有扣积分/);
+      });
+
+      it('另一边途中改了后面的文案：旧的不提交，说清有几段没有生成', async () => {
+        const platform = fakePlatform();
+        const release = hold(platform, '甲');
+        const source = fakeStore(3);
+        source.saved.set(uuid(9), { project: { ...film(9, '甲', '乙', '丙'), speaker: firstSpeaker }, revision: 1 });
+        const a = await rig(source, true);
+        await a.press('打开 甲');
+        await a.press('生成配音（3 段，共 6 积分）');
+        const latest = { ...film(9, '甲', '新乙', '新丙'), speaker: firstSpeaker };
+        source.saved.set(uuid(9), { project: latest, revision: 2 });
+        release();
+        await a.settle();
+        await a.save();
+        expect(platform.submitted()).toEqual(['甲']);
+        expect(a.element.textContent).toContain('有 2 段的文案已经改过或删掉，没有生成，也没有扣积分。');
+        expect(a.button('生成配音（2 段，共 4 积分）')).toBeTruthy();
+      });
+
+      it('正在生成的那一段改了文案：已经扣过积分，不说没有生成', async () => {
+        const platform = fakePlatform();
+        const release = hold(platform, '甲');
+        const source = fakeStore(1);
+        source.saved.set(uuid(9), { project: film(9, '甲'), revision: 1 });
+        const page = await rig(source, true);
+        await page.press('打开 甲');
+        await page.press('生成配音（1 段，共 2 积分）');
+        await page.change(page.shots()[0].querySelector('textarea')!, '改过的甲');
+        release();
+        await page.settle();
+        expect(platform.submitted()).toEqual(['甲']);
+        expect(page.element.textContent).not.toContain('没有扣积分');
       });
 
       it('这边在改画幅，另一边只是自动挂上配音：两样都留下，不提示冲突', async () => {
@@ -1296,6 +1428,40 @@ describe('成片工程页面', () => {
       await page.press('打开 甲');
       expect(page.shots()[0].textContent).toContain('已有配音');
       expect(platform.submitted()).toEqual(['子', '甲']);
+    });
+
+    it('别的成片刚做完、正在重新读本机记录时记下核查：不会又变回要核对', async () => {
+      const platform = fakePlatform();
+      platform.answer('子', async accept => {
+        await accept();
+        throw new ProviderFailure('平台没有拿到确定媒体结果，本次不扣积分。');
+      });
+      const release = hold(platform, '甲');
+      const source = fakeStore(1);
+      source.saved.set(uuid(9), { project: film(9, '甲'), revision: 1 });
+      source.saved.set(uuid(8), { project: film(8, '子'), revision: 1 });
+      const page = await rig(source, true);
+      await page.press('打开 子');
+      await page.press('生成配音（1 段，共 2 积分）');
+      await page.press('返回全部成片');
+      await page.press('打开 甲');
+      await page.press('生成配音（1 段，共 2 积分）');
+      await page.press('返回全部成片');
+      await page.press('打开 子');
+      let read = () => undefined as void;
+      const reading = new Promise<void>(resolve => (read = resolve));
+      source.calls.listAssets.mockClear().mockImplementation(async () => {
+        await reading;
+        return source.audio.value;
+      });
+      release();
+      await page.settle();
+      expect(source.calls.listAssets).toHaveBeenCalled();
+      await page.press('记录已核查第 1 个镜头的配音');
+      expect(page.shots()[0].textContent).toContain('已经核对过');
+      read();
+      await page.settle();
+      expect(page.shots()[0].textContent).toContain('已经核对过');
     });
 
     describe('键盘焦点', () => {

@@ -465,7 +465,11 @@ export class FilmVoices {
     // 别处正在做的不用提交，这一次结束以后接着取
     if (this.unfetched().length) this.resumeLater = true;
     if (!this.textsOf(shotId).length) {
-      if (reused) this.notice.set('已经用上以前生成的配音，没有扣积分。');
+      this.notice.set(
+        reused || this.voiced(shotId) ?
+          '已经用上以前生成的配音，没有扣积分。'
+        : '别处已经提交过这些配音，这次没有再提交，也没有扣积分。'
+      );
       return;
     }
     // 价格可能刚改过，要按最新的问
@@ -500,6 +504,18 @@ export class FilmVoices {
       this.explainRest(texts.slice(index), run);
       return;
     }
+    this.explainDropped(texts, run);
+  }
+
+  /** 做完了，但有的文案途中改掉或删掉了：说明有几段没有生成。 */
+  private explainDropped(texts: readonly string[], { projectId, signal }: VoiceRun): void {
+    const project = this.page.project();
+    if (signal.aborted || project?.id !== projectId) return;
+    const used = new Set(project.shots.map(shot => shot.text.trim()));
+    const dropped = texts.filter(text => !used.has(text) && !this.stored(text) && !this.find(text)).length;
+    if (!dropped) return;
+    const again = this.needed().length ? '请看过最新的内容，再点一次。' : '';
+    this.notice.set(`有 ${dropped} 段的文案已经改过或删掉，没有生成，也没有扣积分。${again}`);
   }
 
   /** 停在半路：说明还有几段没有提交。关掉了，或者已经打开别的工程，就不说。 */
@@ -619,6 +635,7 @@ export class FilmVoices {
 
   /** 读一遍本机的任务和音频。先读任务：记成做好了的，音频一定已经在。 */
   private async refresh(signal: AbortSignal): Promise<void> {
+    const before = this.tasks();
     const stored = await this.runner.readTasks(this.store);
     const tasks = stored.tasks.filter(isVoiceTask);
     signal.throwIfAborted();
@@ -626,6 +643,8 @@ export class FilmVoices {
     await this.runner.closeSubmissions(this.store, tasks.filter(concluded));
     const audio = await this.savedAudio();
     signal.throwIfAborted();
+    // 读的时候这边又记过任务，例如记录了核查：读到的可能是旧的，再读一遍
+    if (this.tasks() !== before) return this.refresh(signal);
     this.runner.adopt(stored);
     this.tasks.set(tasks);
     this.audio.set(audio);
@@ -733,6 +752,13 @@ export class FilmVoices {
     const shots = this.page.project()?.shots.filter(shot => !shotId || shot.id === shotId) ?? [];
     const texts = shots.filter(shot => pending.includes(states.get(shot.id)!)).map(shot => shot.text.trim());
     return [...new Set(texts)].filter(text => !this.stored(text));
+  }
+
+  /** 要配音的都配好了。只看一个镜头时带上它的标识。 */
+  private voiced(shotId?: string): boolean {
+    return [...this.shots()].every(
+      ([id, state]) => (shotId && id !== shotId) || state === 'ready' || state === 'silent'
+    );
   }
 
   /** 只看工程和本机的音频，不看正在做什么。 */

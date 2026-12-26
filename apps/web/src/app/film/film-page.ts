@@ -563,11 +563,22 @@ export class FilmPage implements OnDestroy {
           change: edit => this.change(edit),
           attach: edit => this.attachVoice(edit),
           checkpoint: async () => this.session()?.catchUp(),
-          explain: text => this.problem.set(text),
+          explain: text => this.explainUnvoiced(text),
           creditsChanged: () => this.creditsChanged.emit()
         })
     );
     if (store) void this.loadList();
+  }
+
+  /** 不用配音了，配音面板已经收起来：原因说在上面，焦点原来在面板里就放到开关上。 */
+  private explainUnvoiced(reason: string): void {
+    this.problem.set(reason);
+    afterNextRender(
+      () => {
+        if (document.activeElement === document.body) document.getElementById('film-narration')?.focus();
+      },
+      { injector: this.injector }
+    );
   }
 
   private async showList(): Promise<void> {
