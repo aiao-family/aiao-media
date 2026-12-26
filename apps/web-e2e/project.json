@@ -54,6 +54,15 @@
         "cwd": "."
       }
     },
+    "film-export-e2e": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "dependsOn": ["aiao-media:offline-assets"],
+      "options": {
+        "command": "pnpm exec playwright test -c apps/web-e2e/local-first.config.ts film.spec.ts -g 导出",
+        "cwd": "."
+      }
+    },
     "capability-supabase-e2e": {
       "executor": "nx:run-commands",
       "cache": false,

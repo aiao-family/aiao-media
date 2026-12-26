@@ -637,6 +637,15 @@
         "command": "vitest run --config vite.config.mts --project=aiao-media-browser"
       }
     },
+    "film-export-test": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "dependsOn": ["^build", "prepare-assets"],
+      "options": {
+        "cwd": "apps/web",
+        "command": "vitest run --config vite.config.mts --project=aiao-media-browser src/app/film/film-encoding.browser.test.ts"
+      }
+    },
     "coverage": {
       "executor": "nx:run-commands",
       "dependsOn": ["^build", "prepare-assets", "script-test", "requirements-check"],

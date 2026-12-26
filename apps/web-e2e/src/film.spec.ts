@@ -1,6 +1,7 @@
 import { expect, test, type BrowserContext, type Page, type Route } from '@playwright/test';
 import { strToU8, zipSync } from 'fflate';
 import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import sharp from 'sharp';
 import { backupText, downloadBackup, importBackup, profile } from './local-first.helpers';
 import { installMediaFixture, speechAnswer, type MediaFixtureAnswer } from './multimodal-fixture';
@@ -512,4 +513,142 @@ test('选一段本机音频作背景音乐，刷新后还在，预览放得出�
   await expect(page.getByText('放不出声音')).toHaveCount(0);
   await expect(page.getByText('读不出来')).toHaveCount(0);
   expect(submitted).toEqual(['念出来的一句']);
+});
+
+/**
+ * 真的导出要能编码 H.264 和 AAC。开源版 Chromium 和 Linux 上的浏览器编不了，跳过；
+ * CI 的 film-export 任务用正式版 Chrome，设了 `AIAO_FILM_EXPORT_REQUIRED`，编不了就算失败。
+ */
+async function requireEncoders(page: Page) {
+  const able = await page.evaluate(async () => {
+    if (!('VideoEncoder' in window) || !('AudioEncoder' in window)) return false;
+    const [video, audio] = await Promise.all([
+      VideoEncoder.isConfigSupported({ codec: 'avc1.640028', width: 1920, height: 1080 }),
+      AudioEncoder.isConfigSupported({ codec: 'mp4a.40.2', sampleRate: 48_000, numberOfChannels: 2 })
+    ]);
+    return !!video.supported && !!audio.supported;
+  });
+  if (process.env['AIAO_FILM_EXPORT_REQUIRED']) expect(able).toBe(true);
+  test.skip(!able, '这个浏览器不能编码 H.264 或 AAC');
+}
+
+/** 本机私有文件里和成片有关的：没写完的目录，和作品目录里的视频。 */
+const filmFiles = (page: Page) =>
+  page.evaluate(async () => {
+    const found: string[] = [];
+    const root = await navigator.storage.getDirectory();
+    for await (const [name, entry] of root.entries()) {
+      if (name.startsWith('aiao-media-film-parts-')) found.push(name);
+      if (!name.startsWith('aiao-media-v1-') || entry.kind !== 'directory') continue;
+      for await (const file of (entry as FileSystemDirectoryHandle).keys())
+        if (file.startsWith('film-')) found.push(file);
+    }
+    return found;
+  });
+
+/** 导出要读素材、编码再存盘，机器慢时要一阵。 */
+const exported = { timeout: 90_000 };
+
+test('不登录、不用配音也能导出：按手动时长，存进图库可以播放和下载，删除工程后还在', async ({ page }) => {
+  test.setTimeout(180_000);
+  await importLibrary(page);
+  await requireEncoders(page);
+  const refused: string[] = [];
+  const relayed: string[] = [];
+  page.on('console', message => {
+    if (message.text().includes('Content Security Policy')) refused.push(message.text());
+  });
+  page.on('request', request => {
+    if (request.url().includes('/api/relay/')) relayed.push(request.url());
+  });
+  const shots = await createScript(page, ['导出的第一句', '导出的第二句']);
+  await page.getByLabel('使用配音').uncheck();
+  for (const [n, seconds] of ['1.2', '1.8'].entries()) {
+    await shots.nth(n).getByLabel('时长（秒）').fill(seconds);
+    await shots.nth(n).getByLabel('时长（秒）').press('Tab');
+  }
+  await page.getByRole('button', { name: '导出视频' }).click();
+  await expect(page.getByText('「导出的第一句」已导出，存在图库里。')).toBeVisible(exported);
+
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: '下载视频' }).click();
+  const file = await download;
+  expect(file.suggestedFilename()).toMatch(/^film-[0-9a-f-]{36}\.mp4$/);
+  expect((await readFile(await file.path())).subarray(4, 8).toString()).toBe('ftyp');
+
+  await page.getByRole('button', { name: '去图库看' }).click();
+  const card = page.locator('.media-library-card', { hasText: '导出的第一句' });
+  await expect(card).toContainText('0:03 · 1920×1080');
+  await card.getByRole('button', { name: '播放预览' }).click();
+  const video = card.locator('video');
+  await expect
+    .poll(async () => Math.abs((await video.evaluate((element: HTMLVideoElement) => element.duration)) - 3))
+    .toBeLessThan(0.04);
+  await video.evaluate((element: HTMLVideoElement) => element.play());
+  await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.currentTime)).toBeGreaterThan(1);
+  expect(await video.evaluate((element: HTMLVideoElement) => element.videoWidth)).toBe(1920);
+
+  page.on('dialog', dialog => void dialog.accept());
+  await page.goto('/film');
+  await page.getByRole('button', { name: '删除 导出的第一句' }).click();
+  await expect(page.getByText('还没有成片工程。')).toBeVisible();
+  await page.goto('/library');
+  await expect(card).toBeVisible();
+  await card.getByRole('button', { name: '删除本机' }).click();
+  await expect(card).toHaveCount(0);
+  expect(await filmFiles(page)).toEqual([]);
+  expect(refused).toEqual([]);
+  expect(relayed).toEqual([]);
+});
+
+test('导出途中取消或关页：不出现不完整的作品，不留文件，工程还能再导出', async ({ page, context }) => {
+  test.setTimeout(180_000);
+  await importLibrary(page);
+  await requireEncoders(page);
+  await createFilm(page, '很长的一条');
+  await page.getByLabel('使用配音').uncheck();
+  await page.getByLabel('时长（秒）').fill('60');
+  await page.getByLabel('时长（秒）').press('Tab');
+  await expect(page.getByText('已保存在本机', { exact: true })).toBeVisible();
+  const start = async () => {
+    await page.getByRole('button', { name: '导出视频' }).click();
+    const progress = page.getByRole('progressbar', { name: '导出进度' });
+    await expect
+      .poll(() => progress.evaluate((element: HTMLProgressElement) => element.value), exported)
+      .toBeGreaterThan(0);
+  };
+  await start();
+  await page.getByRole('button', { name: '取消导出' }).click();
+  await expect(page.getByText('已取消导出，没有留下文件。')).toBeVisible();
+  await expect(page.getByRole('button', { name: '导出视频' })).toBeFocused();
+  expect(await filmFiles(page)).toEqual([]);
+
+  await start();
+  await page.close();
+  const next = await context.newPage();
+  await next.goto('/film');
+  await next.getByRole('button', { name: '打开 很长的一条' }).click();
+  await expect.poll(() => filmFiles(next)).toEqual([]);
+  await next.getByLabel('时长（秒）').fill('1');
+  await next.getByLabel('时长（秒）').press('Tab');
+  await next.getByRole('button', { name: '导出视频' }).click();
+  await expect(next.getByText('「很长的一条」已导出，存在图库里。')).toBeVisible(exported);
+  await next.getByRole('button', { name: '去图库看' }).click();
+  await expect(next.locator('.media-library-card')).toHaveCount(1);
+});
+
+test('浏览器不能编码声音时，一进来就说明缺什么、换什么，不能点导出，照常编辑', async ({ page }) => {
+  await page.addInitScript(() => {
+    if ('AudioEncoder' in window)
+      AudioEncoder.isConfigSupported = config => Promise.resolve({ supported: false, config });
+  });
+  await importLibrary(page);
+  await page.goto('/film');
+  await expect(page.getByRole('note')).toContainText('声音编码（AAC）');
+  await expect(page.getByRole('note')).toContainText('最新的 Chrome 或 Edge');
+  await createFilm(page, '只能看不能导出');
+  const button = page.getByRole('button', { name: '导出视频' });
+  await expect(button).toBeDisabled();
+  await expect(button).toHaveAccessibleDescription(/声音编码（AAC）/);
+  expect(await filmFiles(page)).toEqual([]);
 });

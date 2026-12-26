@@ -15,8 +15,12 @@ const sources = {
 
 // 音频和视频用 blob: 地址播放；没写 media-src 会退回 default-src 'self'，浏览器就不让播
 for (const [path, count] of Object.entries(sources))
-  test(`${path} 的内容安全策略允许播放本机音视频`, async () => {
+  test(`${path} 的内容安全策略允许播放本机音视频、在后台线程里导出`, async () => {
     const policies = (await read(path)).match(/default-src 'self';[^"`\n]*/g) ?? [];
     assert.equal(policies.length, count);
-    for (const policy of policies) assert.match(policy, /; media-src 'self' blob:;/);
+    for (const policy of policies) {
+      assert.match(policy, /; media-src 'self' blob:;/);
+      // 成片在后台线程里编码
+      assert.match(policy, /; worker-src 'self'/);
+    }
   });
