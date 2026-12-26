@@ -162,6 +162,24 @@ describe('导出没有打开的本机副本', () => {
     expect(skipped).toBe(2);
   });
 
+  it('成片一条一个文件，不打包；文件已经不在的跳过并计数', async () => {
+    const store = await open();
+    const [kept, gone, lost] = Array.from({ length: 3 }, () => crypto.randomUUID());
+    vi.spyOn(store, 'listMedia').mockResolvedValue([
+      { kind: 'film', id: kept, status: 'saved' },
+      { kind: 'film', id: gone, status: 'broken' },
+      { kind: 'film', id: lost, status: 'saved' }
+    ] as never);
+    vi.spyOn(store, 'filmBlob').mockImplementation(async id => {
+      if (id === lost) throw new LocalMediaError('corrupt', '这条成片的文件不完整。');
+      return new Blob([id], { type: 'video/mp4' });
+    });
+    const { files, skipped } = await collect(store);
+    expect(files.map(file => [file.name, file.blob.type])).toEqual([[`film-${kept}.mp4`, 'video/mp4']]);
+    expect(await files[0].blob.text()).toBe(kept);
+    expect(skipped).toBe(2);
+  });
+
   it('没取完的任务不放进备份：导入以后它没有令牌，只会让人核对一个取不回来的任务', async () => {
     const store = await open();
     const image = await png();

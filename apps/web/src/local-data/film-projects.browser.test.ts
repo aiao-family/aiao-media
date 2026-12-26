@@ -184,7 +184,7 @@ describe('真实数据库里的成片工程', () => {
     const old = async () => ({
       draft: await store.draft(),
       studio: (await store.studioDraft())?.revision,
-      works: (await store.listMedia()).map(work => [work.kind, work.jobId, work.status])
+      works: (await store.listMedia()).map(work => [work.kind, 'jobId' in work && work.jobId, work.status])
     });
     const expected = {
       draft: { prompt: '旧草稿', revision: 1 },

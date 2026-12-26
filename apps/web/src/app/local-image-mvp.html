@@ -1026,7 +1026,7 @@
                     controls
                     preload="metadata"
                   ></audio>
-                } @else if (media.kind === 'video' && preview) {
+                } @else if ((media.kind === 'video' || media.kind === 'film') && preview) {
                   <video
                     [attr.aria-label]="'播放视频：' + mediaTitle(media)"
                     [src]="preview"
@@ -1052,6 +1052,7 @@
                   {{
                     media.kind === 'audio' ? '音频'
                     : media.kind === 'video' ? '视频'
+                    : media.kind === 'film' ? '成片'
                     : 'Transcript'
                   }}
                 </span>

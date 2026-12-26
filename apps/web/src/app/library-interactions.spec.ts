@@ -1,5 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { LocalMediaWorkSummary } from '../local-data';
+import * as backend from '../platform/local-backend';
 import { LocalImageMvp } from './local-image-mvp';
 import type { LibraryState, LibraryWork } from './work-library-session';
 
@@ -234,5 +236,73 @@ describe('作品库操作反馈与连续查看', () => {
     r.component.stepViewer(1);
     r.render();
     expect(r.element.querySelector('.viewer-stage')?.classList.contains('original-size')).toBe(false);
+  });
+});
+
+describe('图库里的成片', () => {
+  const film = (id: string, title: string, patch = {}) =>
+    ({
+      kind: 'film',
+      id,
+      title,
+      width: 1080,
+      height: 1920,
+      durationMs: 65_400,
+      bytes: 3 * 1024 * 1024,
+      status: 'saved',
+      ...patch
+    }) as LocalMediaWorkSummary;
+  const audio = { kind: 'audio', jobId: 'zz', prompt: '一段配音', bytes: 10, status: 'saved' } as LocalMediaWorkSummary;
+
+  async function films(...works: LocalMediaWorkSummary[]) {
+    const r = rig();
+    const store = Object.assign(r.store, {
+      listMedia: vi.fn(async () => works),
+      previewFilm: vi.fn(async (id: string) => `blob:film-${id}`),
+      filmBlob: vi.fn(async (id: string) => new Blob([id], { type: 'video/mp4' })),
+      deleteFilm: vi.fn(async (id: string) => {
+        works = works.filter(item => item.kind !== 'film' || item.id !== id);
+      })
+    });
+    r.component.navigate('library');
+    const settle = async () => {
+      await new Promise<void>(resolve => setTimeout(resolve));
+      r.render();
+    };
+    await settle();
+    const cards = () => [...r.element.querySelectorAll<HTMLElement>('.media-library-card')];
+    const press = async (card: HTMLElement, name: string) => {
+      [...card.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent!.includes(name))!.click();
+      await settle();
+    };
+    return { ...r, store, cards, press };
+  }
+
+  it('排在前面，写明名称、时长、尺寸和大小，可以播放', async () => {
+    const r = await films(audio, film('b', '新的'), film('a', '旧的'));
+    expect(r.cards().map(card => card.querySelector('.card-title')!.textContent)).toEqual(['新的', '旧的', '一段配音']);
+    const [card] = r.cards();
+    expect(card.querySelector('.tag')!.textContent!.trim()).toBe('成片');
+    expect(card.querySelector('.work-meta')!.textContent).toBe('1:05 · 1080×1920 · 3.0 MB · MP4');
+    await r.press(card, '播放预览');
+    expect(r.cards()[0].querySelector('video')!.getAttribute('src')).toBe('blob:film-b');
+  });
+
+  it('下载原来的文件，不另外读一遍地址', async () => {
+    const save = vi.spyOn(backend, 'saveDownload').mockResolvedValue('requested');
+    const r = await films(film('b', '新的'));
+    await r.press(r.cards()[0], '下载');
+    expect(save).toHaveBeenCalledExactlyOnceWith(expect.any(Blob), 'film-b.mp4');
+    expect(r.store.previewFilm).not.toHaveBeenCalled();
+  });
+
+  it('删除前按名称确认，说明工程和素材不受影响；文件没了的也能删', async () => {
+    const r = await films(film('b', '新的'), film('a', '旧的', { status: 'broken' }));
+    expect(r.cards()[1].textContent).toContain('媒体文件待恢复');
+    await r.press(r.cards()[0], '删除本机');
+    expect(vi.mocked(window.confirm).mock.calls[0][0]).toMatch(/成片「新的」.*工程/);
+    await r.press(r.cards()[0], '删除本机');
+    expect(r.store.deleteFilm.mock.calls).toEqual([['b'], ['a']]);
+    expect(r.cards()).toEqual([]);
   });
 });

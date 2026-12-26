@@ -41,6 +41,7 @@ export type {
 export type { LocalWorkFilters, LocalWorkQuery } from './library-query';
 
 export type { FilmProjectSnapshot, LocalFilmProjectSummary } from './film-projects';
+export type { FilmPart, LocalFilmSummary, NewFilm } from './film-works';
 
 export { NotebookError } from './draft-notebook';
 export type { DraftNotebook, NotebookDraft } from './draft-notebook';

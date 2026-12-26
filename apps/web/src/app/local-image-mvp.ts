@@ -293,7 +293,14 @@ const emptyLibrary = (): LibraryState => ({
   loading: false,
   error: null
 });
-const mediaWorkKey = (work: LocalMediaWorkSummary): string => `${work.kind}:${work.jobId}`;
+/** 成片是自己导出的，没有任务号，用它自己的标识。 */
+const mediaWorkId = (work: LocalMediaWorkSummary): string => (work.kind === 'film' ? work.id : work.jobId);
+const mediaWorkKey = (work: LocalMediaWorkSummary): string => `${work.kind}:${mediaWorkId(work)}`;
+/** 时长写成「分:秒」。 */
+function formatDuration(durationMs: number): string {
+  const seconds = Math.round(durationMs / 1000);
+  return `${Math.floor(seconds / 60)}:${(seconds % 60).toString().padStart(2, '0')}`;
+}
 /** 旧平台副本的处理结果：接入了、用户说不接入、和现在的远端工作区对不上、另一个窗口已经接入了。 */
 type Adoption = 'adopted' | 'moved' | 'declined' | 'unmatched' | 'already';
 /** 这个账号留在旧平台名下的本机副本。 */
@@ -2561,20 +2568,25 @@ export class LocalImageMvp implements OnInit, OnDestroy {
     return this.mediaPreviewBusy().has(mediaWorkKey(work));
   }
   mediaTitle(work: LocalMediaWorkSummary): string {
+    if (work.kind === 'film') return work.title;
     return work.kind === 'transcript' ? '语音转写' : work.prompt;
   }
   mediaMeta(work: LocalMediaWorkSummary): string {
     if (work.kind === 'transcript') return `${work.characters} 字 · ${work.language}`;
+    if (work.kind === 'film')
+      return `${formatDuration(work.durationMs)} · ${work.width}×${work.height} · ${formatBytes(work.bytes)} · MP4`;
     return `${formatBytes(work.bytes)} · ${work.kind === 'audio' ? 'WAV' : 'MP4'}`;
   }
   async previewMedia(work: LocalMediaWorkSummary): Promise<void> {
-    if ((work.kind !== 'audio' && work.kind !== 'video') || work.status !== 'saved' || this.mediaPreview(work)) return;
+    if (work.kind === 'image' || work.kind === 'transcript') return;
+    if (work.status !== 'saved' || this.mediaPreview(work)) return;
     const store = this.store;
     if (!store) return;
     const key = mediaWorkKey(work);
     this.mediaPreviewBusy.update(current => new Set(current).add(key));
     try {
-      const url = await store.previewAsset(work.kind, work.jobId);
+      const url =
+        work.kind === 'film' ? await store.previewFilm(work.id) : await store.previewAsset(work.kind, work.jobId);
       if (this.disposed || store !== this.store) {
         store.release(url);
         return;
@@ -2599,6 +2611,10 @@ export class LocalImageMvp implements OnInit, OnDestroy {
         await saveDownload(transcriptDownload(work.result), `transcript-${work.jobId}.txt`);
         return;
       }
+      if (work.kind === 'film') {
+        await saveDownload(await store.filmBlob(work.id), `film-${work.id}.mp4`);
+        return;
+      }
       if (work.kind !== 'audio' && work.kind !== 'video') return;
       const existing = this.mediaPreview(work);
       const url = existing ?? (await store.previewAsset(work.kind, work.jobId));
@@ -2618,13 +2634,11 @@ export class LocalImageMvp implements OnInit, OnDestroy {
   }
   async deleteMedia(work: LocalMediaWorkSummary): Promise<void> {
     const store = this.store;
-    if (
-      !store ||
-      !(await this.confirm(
-        `删除本机${work.kind === 'transcript' ? ' Transcript' : '媒体'}「${work.jobId}」？下载过的文件不受影响。`
-      ))
-    )
-      return;
+    const question =
+      work.kind === 'film' ?
+        `删除本机成片「${work.title}」？工程和里面的图片、声音都保留，下载过的文件不受影响。`
+      : `删除本机${work.kind === 'transcript' ? ' Transcript' : '媒体'}「${work.jobId}」？下载过的文件不受影响。`;
+    if (!store || !(await this.confirm(question))) return;
     const key = mediaWorkKey(work);
     const url = this.mediaPreviewUrls().get(key);
     if (url) store.release(url);
@@ -2635,6 +2649,7 @@ export class LocalImageMvp implements OnInit, OnDestroy {
     });
     try {
       if (work.kind === 'transcript') await store.deleteTranscript(work.jobId);
+      else if (work.kind === 'film') await store.deleteFilm(work.id);
       else if (work.kind === 'audio' || work.kind === 'video') await store.deleteAsset(work.kind, work.jobId);
       await this.refreshMediaLibrary(store, this.epoch);
     } catch (error) {
@@ -2974,9 +2989,13 @@ export class LocalImageMvp implements OnInit, OnDestroy {
     this.mediaLibraryBusy.set(true);
     this.mediaLibraryError.set('');
     try {
-      const works = (await store.listMedia())
-        .filter(work => work.kind !== 'image')
-        .sort((left, right) => right.jobId.localeCompare(left.jobId));
+      const media = await store.listMedia();
+      // 成片的标识不带时间，读出来时已经是新的在前
+      const films = media.filter(work => work.kind === 'film');
+      const others = media
+        .filter(work => work.kind !== 'image' && work.kind !== 'film')
+        .sort((left, right) => mediaWorkId(right).localeCompare(mediaWorkId(left)));
+      const works = [...films, ...others];
       if (this.disposed || store !== this.store || epoch !== this.epoch || refresh !== this.mediaRefresh) return;
       this.mediaWorks.set(works);
       this.mediaLibraryReady.set(true);

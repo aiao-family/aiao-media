@@ -63,6 +63,18 @@ import {
   type FilmProjectSnapshot,
   type LocalFilmProjectSummary
 } from './film-projects';
+import {
+  clearFilmParts,
+  filmFileName,
+  filmSummary,
+  isFilmFile,
+  LocalFilmWork,
+  openFilmPart,
+  readFilmPart,
+  type FilmPart,
+  type LocalFilmSummary,
+  type NewFilm
+} from './film-works';
 import type { ImageDraftSource, ImageSubmissionBook, ImageSubmissionSelection } from './image-submissions';
 import {
   attachImageUpload,
@@ -399,6 +411,7 @@ export interface LocalTranscriptSummary {
 }
 export type LocalMediaWorkSummary =
   | LocalAssetSummary
+  | LocalFilmSummary
   | (LocalWorkSummary & { kind: 'image'; result: null })
   | (LocalTranscriptSummary & { kind: 'transcript'; result: TranscriptResult | null });
 @Entity({
@@ -539,7 +552,8 @@ class SyncedWorkMetadata extends EntityBase {
 const requireJpegSchema = (userId: string) =>
   raiseLocalSchema(userId, 2, '无法记录图片格式版本，原数据未更改，JPEG 未保存。');
 const requireFilmSchema = (userId: string) =>
-  raiseLocalSchema(userId, 3, '无法记录本机数据版本，原数据未更改，成片工程未保存。');
+  raiseLocalSchema(userId, 3, '无法记录本机数据版本，原数据未更改，成片没有保存。');
+const filmExportLock = (userId: string): string => `aiao-media-film-export-${userId}`;
 const hex = (buffer: ArrayBuffer) => Array.from(new Uint8Array(buffer), v => v.toString(16).padStart(2, '0')).join('');
 async function digest(blob: Blob): Promise<string> {
   return hex(await crypto.subtle.digest('SHA-256', await blob.arrayBuffer()));
@@ -626,6 +640,7 @@ export class LocalMediaStore {
         LocalVideoSubmissionJournal,
         LocalMediaSubmissionJournal,
         LocalFilmProject,
+        LocalFilmWork,
         SyncedWorkMetadata
       ],
       sync: { local: { adapter: adapterName }, type: SyncType.None }
@@ -1059,6 +1074,86 @@ export class LocalMediaStore {
       });
     });
   }
+  /**
+   * 导出一条成片。`write` 把完整的文件写到给出的位置，写完核对过才登记成作品，所以中途失败、取消或关页都不会出现
+   * 不完整的作品。一个工作区同时只能导出一条。
+   */
+  async saveFilm(
+    film: NewFilm,
+    write: (part: FilmPart) => Promise<void>,
+    signal?: AbortSignal
+  ): Promise<LocalFilmSummary> {
+    return this.whenExporting(async () => {
+      const name = filmFileName(film.id);
+      try {
+        const part = await openFilmPart(this.userId, film.id);
+        await write(part);
+        const file = await readFilmPart(part);
+        const target = await this.filesystem.openWrite(name);
+        await file.stream().pipeTo(
+          new WritableStream({
+            write: chunk => target.write(chunk),
+            close: () => target.close(),
+            abort: reason => target.abort(reason)
+          }),
+          { signal }
+        );
+        return await this.exclusive(async () => {
+          signal?.throwIfAborted();
+          await requireFilmSchema(this.userId);
+          const repo = await this.repository(LocalFilmWork);
+          const { id, title, frame, frameCount } = film;
+          const work = { filmId: id, title, frame, frameCount, bytes: file.size };
+          return filmSummary(await repo.create(this.db.entityManager.instantiate(LocalFilmWork, work)), true);
+        });
+      } catch (error) {
+        // 清不掉也报原来的错，下次打开时再清
+        await this.filesystem.removeFile(name).catch(() => undefined);
+        throw error;
+      } finally {
+        await clearFilmParts(this.userId).catch(() => undefined);
+      }
+    });
+  }
+  /** 导出好的成片，新的在前。文件被系统清掉的也列出，方便删除。 */
+  async films(): Promise<LocalFilmSummary[]> {
+    return this.exclusive(async () => {
+      const rows = await this.readRows(LocalFilmWork, {
+        where: emptyWhere,
+        orderBy: [{ field: 'createdAt', sort: 'desc' }]
+      });
+      return Promise.all(
+        rows.map(async row => filmSummary(row, await this.filesystem.fileExists(filmFileName(row.filmId))))
+      );
+    });
+  }
+  /** 成片的文件。只核对大小，不算摘要：文件可以有几百 MB，不能整个读进内存。 */
+  async filmBlob(id: string): Promise<Blob> {
+    return this.exclusive(async () => {
+      const row = await this.filmRow(id);
+      const name = filmFileName(id);
+      if (!row || !(await this.filesystem.fileExists(name)))
+        throw new LocalMediaError('corrupt', '这条成片的文件已经不在本机，可以重新导出。');
+      const blob = await this.filesystem.readBlob(name);
+      if (blob.size !== row.bytes) throw new LocalMediaError('corrupt', '这条成片的文件不完整，可以重新导出。');
+      return blob.slice(0, blob.size, 'video/mp4');
+    });
+  }
+  /** 播放成片用的地址，用完要 `release`。 */
+  async previewFilm(id: string): Promise<string> {
+    const url = URL.createObjectURL(await this.filmBlob(id));
+    this.urls.set(url, `film:${id}`);
+    return url;
+  }
+  /** 先去掉登记再删文件，中断了只会留下没人用的文件，下次打开时清掉。 */
+  async deleteFilm(id: string): Promise<void> {
+    await this.exclusive(async () => {
+      const row = await this.filmRow(id);
+      if (row) await (await this.repository(LocalFilmWork)).remove(row);
+      await this.filesystem.removeFile(filmFileName(id));
+      this.releasePreviews(`film:${id}`);
+    });
+  }
   async lockAccount(): Promise<void> {
     if (!this.locked) this.channel.postMessage({ locked: true });
     await this.close();
@@ -1463,6 +1558,7 @@ export class LocalMediaStore {
       await this.recoverUnlocked();
       await this.recoverAssetsUnlocked();
       await this.recoverTranscriptsUnlocked();
+      await this.recoverFilmsUnlocked();
     });
   }
   /** One public persistence entry, with compatibility delegation for old images. */
@@ -1636,6 +1732,7 @@ export class LocalMediaStore {
         result: null
       })),
       ...assets,
+      ...(await this.films()),
       ...transcripts.map(transcript => ({
         ...transcript,
         kind: 'transcript' as const,
@@ -1766,6 +1863,32 @@ export class LocalMediaStore {
       await assertLocalSchema(this.userId);
       return operation();
     });
+  }
+  /** 占住导出再做。已经有窗口在导出时不等，直接说明。 */
+  private whenExporting<T>(operation: () => Promise<T>): Promise<T> {
+    return navigator.locks.request(filmExportLock(this.userId), { ifAvailable: true }, lock => {
+      if (!lock) throw new LocalMediaError('conflict', '另一个窗口正在导出成片，等它做完再试。');
+      return operation();
+    });
+  }
+  /** 清掉导出时关页留下的文件。有窗口正在导出就不动，留给下次。 */
+  private async recoverFilmsUnlocked(): Promise<void> {
+    await navigator.locks.request(filmExportLock(this.userId), { ifAvailable: true }, async lock => {
+      if (!lock) return;
+      await clearFilmParts(this.userId);
+      const rows = await this.readRows(LocalFilmWork, { where: emptyWhere });
+      const known = new Set(rows.map(row => filmFileName(row.filmId)));
+      const unknown: string[] = [];
+      for await (const entry of this.filesystem.list('/'))
+        if (entry.kind === 'file' && isFilmFile(entry.name) && !known.has(entry.name)) unknown.push(entry.name);
+      for (const name of unknown) await this.filesystem.removeFile(name);
+    });
+  }
+  private async filmRow(id: string): Promise<LocalFilmWork | undefined> {
+    const [row] = await this.readRows(LocalFilmWork, {
+      where: { combinator: 'and', rules: [{ field: 'filmId', operator: '=', value: id }] }
+    });
+    return row;
   }
   private async filmProjectRow(id: string): Promise<LocalFilmProject | undefined> {
     const [row] = await this.readRows(LocalFilmProject, {

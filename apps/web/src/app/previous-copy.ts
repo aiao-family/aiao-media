@@ -13,7 +13,8 @@ const batchLimit = backupLimit - 4 * 1024 * 1024;
 
 /**
  * 把一份没有打开的副本打包成可以下载的文件，不改动它：图片、草稿、旧版配置和任务记录打成能用「导入备份」读回的
- * ZIP，音频、视频和转写文本另外打包。每份不超过备份的上限，读完一份给一份。返回损坏、没有导出的作品数。
+ * ZIP，音频、视频和转写文本另外打包，每份不超过备份的上限；成片可以有几百 MB，一条一个文件。读完一份给一份，
+ * 返回损坏、没有导出的作品数。
  */
 export async function* exportCopy(store: LocalMediaStore): AsyncGenerator<CopyFile, number> {
   const date = new Date().toISOString().slice(0, 10);
@@ -42,7 +43,8 @@ export async function* exportCopy(store: LocalMediaStore): AsyncGenerator<CopyFi
   const media = (await store.listMedia()).filter(work => work.kind !== 'image');
   const saved = media.filter(work => work.status === 'saved');
   skipped += media.length - saved.length;
-  const groups = split(saved, work => (work.kind === 'transcript' ? work.text.length * 4 : work.bytes));
+  const packed = saved.filter(work => work.kind !== 'film');
+  const groups = split(packed, work => (work.kind === 'transcript' ? work.text.length * 4 : work.bytes));
   for (const [index, group] of groups.entries()) {
     const files: Parameters<typeof createArchive>[0] = {};
     for (const work of group) {
@@ -57,6 +59,11 @@ export async function* exportCopy(store: LocalMediaStore): AsyncGenerator<CopyFi
         name: fileName('media', date, index, groups.length),
         blob: new Blob([await createArchive(files)], { type: 'application/zip' })
       };
+  }
+  for (const film of saved.filter(work => work.kind === 'film')) {
+    const blob = await unlessCorrupt(() => store.filmBlob(film.id));
+    if (blob) yield { name: `film-${film.id}.mp4`, blob };
+    else skipped++;
   }
   return skipped;
 }

@@ -6,7 +6,7 @@ import { LocalMediaError } from './local-media-error';
  *
  * - 1：最初的版本
  * - 2：有 JPEG 图片
- * - 3：有图文成片工程
+ * - 3：有图文成片工程或导出的成片
  */
 export type LocalSchemaVersion = 1 | 2 | 3;
 const latest: LocalSchemaVersion = 3;
