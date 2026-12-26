@@ -97,7 +97,7 @@ import {
   type DisplayPreferences
 } from './display-preferences';
 import { ElementWidthDirective } from './element-width.directive';
-import { FilmExportRunning } from './film/film-export-running';
+import { CopyKept, SwitchUnconfirmed } from './film/film-export-running';
 import { FilmPage } from './film/film-page';
 import { transitionImage } from './image-view-transition';
 import { authorInitial, columnCount, coverRatio, distribute } from './inspiration-feed';
@@ -360,9 +360,15 @@ class PageInBackground extends CopyCheckFailure {
   }
 }
 
-/** 导出成片时要换副本，来自哪里：核对账号、自己选的、别的窗口换的。 */
-type HeldSwitch = 'identity' | 'copy' | 'window';
-const heldSwitchMessage = '正在导出视频，先不换本机工作区。导出结束或取消以后，会自动换过去。';
+/** 导出成片时拦下的换副本，来自哪里：核对账号、别的窗口换的。 */
+type HeldSwitch = 'identity' | 'window';
+const heldNotices = {
+  /** 登录的是别人，主区收着。 */
+  blocked: '正在导出视频，先不换本机工作区。导出结束或取消以后，会自动换过去。',
+  exporting: '正在导出视频，先不换本机工作区，也先不能提交新的生成任务。导出结束或取消以后，可以在这里换过去。',
+  ready:
+    '导出视频时没有换本机工作区，现在打开的还是原来那一份。换过去以后，才能提交新的生成任务。原来那一份的内容和没做完的任务都会留着。'
+};
 
 @Component({
   selector: 'app-root',
@@ -471,8 +477,10 @@ export class LocalImageMvp implements OnInit, OnDestroy {
   private creditVersion = 0;
   private modelVersion = 0;
   private readonly backupWorkspaceHistory = signal<BackupWorkspace[]>([]);
-  /** 被正在导出的成片拦下的换副本，导出结束以后照着补上。同一个来源只留最后一次。 */
-  private readonly heldSwitches = signal<ReadonlyMap<HeldSwitch, () => Promise<unknown>>>(new Map());
+  /** 导出成片时拦下、还没补上的换副本。换到哪一份不用记，补的时候按当时的账号和目录来。 */
+  private readonly heldSwitches = signal<ReadonlySet<HeldSwitch>>(new Set());
+  /** 用户自己要换副本，正在换。 */
+  private switchesAsked = 0;
   private profileId = '';
   private epoch = 0;
   private disposed = false;
@@ -529,7 +537,12 @@ export class LocalImageMvp implements OnInit, OnDestroy {
   /** 确定要换成另一份副本，页面先收起来。 */
   readonly workspaceSwitching = signal(false);
   readonly identityBlocked = signal(false);
-  readonly heldNotice = computed(() => (this.heldSwitches().size ? heldSwitchMessage : ''));
+  readonly filmExporting = computed(() => this.film()?.exporting() ?? false);
+  readonly heldNotice = computed(() => {
+    if (!this.heldSwitches().size) return '';
+    if (this.filmExporting()) return this.identityBlocked() ? heldNotices.blocked : heldNotices.exporting;
+    return this.identityBlocked() || this.workspaceSwitching() ? '' : heldNotices.ready;
+  });
   /** 主区收着的时候说明在做什么。打开着的是别人的副本时，核对还没开始主区就收起来了。 */
   readonly switchNotice = computed(
     () => this.workspaceSwitching() || (this.identityBlocked() && (this.workspaceChecking() || !this.storageMessage()))
@@ -537,6 +550,7 @@ export class LocalImageMvp implements OnInit, OnDestroy {
   /** 媒体任务先不能提交：可能要换副本，任务会留在换走的那份里。 */
   readonly mediaPaused = computed(
     () =>
+      this.heldSwitches().size > 0 ||
       this.workspaceChecking() ||
       this.identityBlocked() ||
       // 本机数据没能完整打开时不会再核对，也就不会换副本
@@ -924,6 +938,7 @@ export class LocalImageMvp implements OnInit, OnDestroy {
       this.serialized().valid &&
       this.serialized().text.length <= 2000 &&
       Boolean(this.selectedModel()) &&
+      !this.heldSwitches().size &&
       !this.inFlight()
   );
   readonly draftMessage = computed(
@@ -1243,18 +1258,18 @@ export class LocalImageMvp implements OnInit, OnDestroy {
   }
   /** 说过不接入旧平台的副本以后，用户自己再来接入；核对和自动询问时一样。 */
   async adoptPreviousWorkspace(id: string): Promise<void> {
-    if (this.settingsBusy() || this.adoptingWorkspace()) return;
+    if (this.settingsBusy() || this.filmExporting() || this.adoptingWorkspace()) return;
     this.adoptingWorkspace.set(true);
     this.identitySelection = null;
     const syncing = this.syncInitialized();
     let message = '没有完成核对，请稍后重试。';
     try {
-      const adoption = await this.reconcileIdentity(id);
+      const adoption = await this.askedToSwitch(() => this.reconcileIdentity(id));
       if (adoption) message = adoptionMessages[adoption];
       if (adoption === 'moved' && syncing)
         message += '原来在同步的那份已经暂停，内容还在，可以在「本机副本」里切换回去。';
     } catch (error) {
-      if (error instanceof MediaAccessRefused || error instanceof FilmExportRunning) message = error.message;
+      if (error instanceof MediaAccessRefused || error instanceof CopyKept) message = error.message;
     }
     this.adoptingWorkspace.set(false);
     this.authMessage.set(message);
@@ -2553,14 +2568,38 @@ export class LocalImageMvp implements OnInit, OnDestroy {
     await this.product?.resolveConflict(id, choice);
   }
   async selectWorkspace(id: string) {
-    if (!this.settingsBusy()) await this.openCopy(id);
+    if (this.settingsBusy()) return;
+    try {
+      await this.askedToSwitch(async () => {
+        await this.workspaceSession?.selectLocal(id);
+        await this.attachment;
+        // 登录以后还没核对完就选了：按选好的这一份接着核对
+        await this.reconcileIdentity();
+      });
+    } catch (error) {
+      this.storageMessage.set(error instanceof Error ? error.message : '工作区切换未完成。');
+    }
   }
-  /** 成片导出结束了，不管做没做成。人在别的页面时说一声，再补上途中被拦下的换副本。 */
+  /** 用户点了「现在换过去」。没换成就说明原因，那条提示还留着。 */
+  async switchNow(): Promise<void> {
+    try {
+      await this.askedToSwitch(() => this.catchUpSwitches());
+      if (this.heldNotice())
+        this.notify(
+          ['signed-in', 'signed-out'].includes(this.authStatus()) ? '当前操作尚未完成，请稍后切换。' : (
+            '账号还没有通过验证，验证以后再换。'
+          )
+        );
+    } catch (error) {
+      this.notify(error instanceof Error ? error.message : '工作区切换未完成。');
+    }
+  }
+  /** 成片导出结束了，不管做没做成。人在别的页面时说一声。途中拦下的换副本等用户来点，登录的是别人就马上换。 */
   async filmEnded(message: string): Promise<void> {
     // 主区收着时登录的是别人，不能让他看到成片的名字
     if (this.view() !== 'film' && !this.identityBlocked()) this.notify(message);
     if (this.view() === 'library') void this.refreshMediaLibrary();
-    await this.resumeSwitches();
+    await this.passToOwner();
   }
   openFeedback() {
     this.detail.set(null);
@@ -3330,7 +3369,7 @@ export class LocalImageMvp implements OnInit, OnDestroy {
           }),
         // 先看能不能离开，再记下换到哪一份：记了又不换，下次打开就是另一份
         beforeSelect: id => {
-          if (id !== this.profileId) this.film()?.requireIdle();
+          if (id !== this.profileId) this.requireSwitchable();
         }
       });
       this.registryState = await this.registry.read();
@@ -3593,8 +3632,8 @@ export class LocalImageMvp implements OnInit, OnDestroy {
   }
   /** 要换成另一份副本：收起页面，把刚写的存回现在这份。存不进去就抛错，留在现在这份。 */
   private async leaveWorkspace(): Promise<void> {
-    // 正在导出就不换，页面也不用收起来
-    this.film()?.requireIdle();
+    // 现在不能换的话，页面也不用收起来
+    this.requireSwitchable();
     this.promptInput()?.finishTyping();
     // 查看器在主区外面，不关掉还能从里面改输入
     this.closeViewer();
@@ -3634,6 +3673,7 @@ export class LocalImageMvp implements OnInit, OnDestroy {
         localStorage.setItem('aiao-local-profile-v1', this.profileId);
       }
     });
+    if (state.selectedId === this.profileId) this.release('window');
     this.refreshProfiles();
     this.product?.selection();
   }
@@ -3644,6 +3684,8 @@ export class LocalImageMvp implements OnInit, OnDestroy {
         !!account &&
         (account.userId !== this.authUser()?.id || account.projectOrigin !== this.auth?.config.url)
     );
+    // 大图在主区外面，主区收起来挡不住它
+    if (this.identityBlocked()) this.closeViewer();
     this.syncInitialized.set(!!this.currentProfile()?.binding?.initialized);
     this.availableProfiles.set(this.registryState?.profiles.filter(profile => this.canActivate(profile)) ?? []);
     const user = this.authUser(),
@@ -3674,47 +3716,55 @@ export class LocalImageMvp implements OnInit, OnDestroy {
       await this.refreshRegistry();
       return;
     }
+    this.requireSwitchable();
     await this.checkpoint();
     await this.film()?.leave();
+    this.release('window');
     location.reload();
   }
-  private async openCopy(id: string): Promise<void> {
-    this.release('copy');
-    try {
-      await this.workspaceSession?.selectLocal(id);
-      await this.attachment;
-      if (this.authMessage() === heldSwitchMessage) this.authMessage.set('');
-    } catch (error) {
-      // 账号窗口盖着页面，窗口里也要说
-      if (this.hold('copy', error, () => this.openCopy(id))) this.authMessage.set(heldSwitchMessage);
-      else this.storageMessage.set(error instanceof Error ? error.message : '工作区切换未完成。');
-    }
-  }
-  /** 别的窗口换了副本，这里没跟上。在导出就等它结束再跟，别的情况说明原因。 */
+  /** 别的窗口换了副本，这里没跟上。在等导出就记下来，别的情况说明原因。 */
   private notFollowed(error: unknown, message: string): void {
-    const again = () =>
-      this.followWorkspace(localStorage.getItem('aiao-local-profile-v1')).catch(failure =>
-        this.notFollowed(failure, message)
-      );
-    if (!this.hold('window', error, again)) this.storageMessage.set(message);
+    if (!this.hold('window', error)) this.storageMessage.set(message);
   }
-  /** 换副本是被正在导出的成片拦下的，就记下来等导出结束，返回 true。别的原因不管。 */
-  private hold(from: HeldSwitch, error: unknown, again: () => Promise<unknown>): boolean {
-    if (!(error instanceof FilmExportRunning)) return false;
-    this.heldSwitches.update(held => new Map(held).set(from, again));
+  /**
+   * 现在不能换副本就抛错：正在导出不换；导出途中拦下过的，等用户点了再换。
+   * 登录的是别人时不用等，他看不到也点不了这一份里的东西。
+   */
+  private requireSwitchable(): void {
+    this.film()?.requireIdle();
+    if (this.heldSwitches().size && !this.switchesAsked && !this.identityBlocked()) throw new SwitchUnconfirmed();
+  }
+  /** 换副本是因为导出没换成的，就记下来，返回 true。别的原因不管。 */
+  private hold(from: HeldSwitch, error: unknown): boolean {
+    if (!(error instanceof CopyKept)) return false;
+    this.heldSwitches.update(held => new Set([...held, from]));
     // 走到这里时导出可能刚好结束，不会再有人来叫
-    if (!this.film()?.exporting()) void this.resumeSwitches();
+    void this.passToOwner();
     return true;
   }
   /** 已经换好，或者不用换了。 */
   private release(from: HeldSwitch): void {
     if (!this.heldSwitches().has(from)) return;
-    this.heldSwitches.update(held => new Map([...held].filter(([key]) => key !== from)));
+    this.heldSwitches.update(held => new Set([...held].filter(item => item !== from)));
   }
-  private async resumeSwitches(): Promise<void> {
-    const held = [...this.heldSwitches().values()];
-    this.heldSwitches.set(new Map());
-    for (const again of held) await again();
+  /** 用户自己要换副本，不用再等他点「现在换过去」。 */
+  private async askedToSwitch<T>(operation: () => Promise<T>): Promise<T> {
+    this.switchesAsked++;
+    try {
+      return await operation();
+    } finally {
+      this.switchesAsked--;
+    }
+  }
+  /** 补上拦下的换副本：先跟上别的窗口，再核对账号。没换成时抛出原因。 */
+  private async catchUpSwitches(): Promise<void> {
+    await this.followWorkspace(localStorage.getItem('aiao-local-profile-v1'));
+    await this.reconcileIdentity(null, true);
+  }
+  /** 登录的是别人，主区收着：导出一结束就换到他的那一份。 */
+  private async passToOwner(): Promise<void> {
+    if (!this.heldSwitches().size || !this.identityBlocked() || this.filmExporting()) return;
+    await this.catchUpSwitches().catch((error: Error) => this.storageMessage.set(error.message));
   }
   /** 占住生图和导出成片再换工作区：换了会刷新打开着这一份的窗口，那里正在做的就丢了。`action` 是要做什么。 */
   private async undisturbed(action: string, operation: () => Promise<void>): Promise<void> {
@@ -3857,8 +3907,8 @@ export class LocalImageMvp implements OnInit, OnDestroy {
     }
     // 等别的核对、查远端的时候，账号可能已经退出或者换了
     if (!sameAccount()) return null;
-    // 答应了也换不过去，等导出结束再问
-    if (id !== this.profileId) this.film()?.requireIdle();
+    // 答应了也换不过去，先不问
+    if (id !== this.profileId) this.requireSwitchable();
     const answer = await this.ask(
       copy.synced ?
         '已核对到同一远端工作区。是否保留本机副本并接入新的统一登录？同步会保持暂停，直到您手动恢复。不接入的话，旧副本仍留在这台设备上，以后可以在账号窗口里再接入；启用同步以后就不能再接入，只能导出。'
@@ -3889,10 +3939,10 @@ export class LocalImageMvp implements OnInit, OnDestroy {
   }
 
   /**
-   * `chosen` 是用户自己来接入的那份旧副本，说过不接入也再问一次，出错时抛出原因。返回旧副本的处理结果，没走完是 null；
-   * 途中又核对过一次的也照样返回，换副本和同步由那一次接着做。
+   * `chosen` 是用户自己来接入的那份旧副本，说过不接入也再问一次。`asked` 是用户在等结果，出错时抛出原因。
+   * 返回旧副本的处理结果，没走完是 null；途中又核对过一次的也照样返回，换副本和同步由那一次接着做。
    */
-  private async reconcileIdentity(chosen: string | null = null): Promise<Adoption | null> {
+  private async reconcileIdentity(chosen: string | null = null, asked = chosen !== null): Promise<Adoption | null> {
     if (
       !this.workspaceSession ||
       this.sending() ||
@@ -3949,14 +3999,10 @@ export class LocalImageMvp implements OnInit, OnDestroy {
         const failure = error instanceof Error ? error : new Error('账号工作区切换未完成，本机输入保留。');
         this.clearIdentityFailure();
         if (this.usesPlatformSso()) this.identityFailure.set({ error: failure, version });
-        const again = () =>
-          chosen && !this.settingsBusy() && !this.adoptingWorkspace() ?
-            this.adoptPreviousWorkspace(chosen)
-          : this.reconcileIdentity();
-        if (!this.hold('identity', failure, again)) this.storageMessage.set(failure.message);
+        if (!this.hold('identity', failure)) this.storageMessage.set(failure.message);
         this.retryAccount();
       }
-      if (chosen) throw error;
+      if (asked) throw error;
       return null;
     }
   }

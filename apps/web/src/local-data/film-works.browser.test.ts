@@ -151,7 +151,11 @@ describe('真实本机存储里的成片', () => {
     const part = started!;
     const other = await LocalMediaStore.open(profileId);
     expect(await names(part.directory)).toEqual([part.name]);
-    await expect(other.saveFilm(film(), file => put(file, complete()))).rejects.toMatchObject({ code: 'conflict' });
+    // 导入备份、换工作区也占着这把锁，不能只说是在导出
+    await expect(other.saveFilm(film(), file => put(file, complete()))).rejects.toMatchObject({
+      code: 'conflict',
+      message: '另一个窗口正在导出成片，或者正在导入备份、换本机工作区，请稍后再试。'
+    });
     expect(await names(part.directory)).toEqual([part.name]);
     finish();
     const made = await exporting;

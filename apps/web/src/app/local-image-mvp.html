@@ -186,7 +186,13 @@
   <!-- 换了账号时主区收着，所以放在外面：在哪一页都看得到原因，也能取消 -->
   <div class="notice">
     <p role="alert">{{ heldNotice() }}</p>
-    <button class="secondary sm" (click)="film()?.cancelExport()" type="button">取消导出</button>
+    @if (filmExporting()) {
+      <button class="secondary sm" (click)="film()?.cancelExport()" type="button">取消导出</button>
+    } @else {
+      <button class="secondary sm" [disabled]="workspaceChecking()" (click)="switchNow()" type="button">
+        现在换过去
+      </button>
+    }
   </div>
 } @else if (switchNotice()) {
   <p class="notice" role="status">正在切换本机工作区…</p>
@@ -2032,12 +2038,15 @@
               </div>
             </article>
           }
+          @if (filmExporting() && (availableProfiles().length > 1 || previousCopies().length)) {
+            <p class="notice" role="status">正在导出视频，结束或取消以后才能换本机副本、接入旧副本。</p>
+          }
           @if (availableProfiles().length > 1) {
             <label for="workspace-profile">本机副本</label>
             <select
               class="field"
               id="workspace-profile"
-              [disabled]="settingsBusy()"
+              [disabled]="settingsBusy() || filmExporting()"
               [ngModel]="currentProfileId()"
               (ngModelChange)="selectWorkspace($event)"
             >
@@ -2063,7 +2072,7 @@
                 @if (copy.adoptable) {
                   <button
                     class="secondary sm"
-                    [disabled]="settingsBusy() || adoptingWorkspace()"
+                    [disabled]="settingsBusy() || filmExporting() || adoptingWorkspace()"
                     (click)="adoptPreviousWorkspace(copy.id)"
                     type="button"
                   >

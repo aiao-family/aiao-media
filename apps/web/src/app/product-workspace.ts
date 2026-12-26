@@ -18,6 +18,7 @@ import {
   type WorkspaceProfile,
   type WorkspaceRegistryState
 } from '../local-data/workspace-registry';
+import { CopyKept } from './film/film-export-running';
 import type { ProductClient } from './product-client';
 import { serializePrompt } from './prompts/prompt-state';
 import type { ProductAuthorization } from './supabase-auth';
@@ -216,8 +217,8 @@ export class ProductWorkspaceController {
       await this.registry.activateBinding(plan.account, binding.requestId, remote.id);
       this.port.registry(await this.registry.read());
       this.plan = null;
-    } catch {
-      if (this.current(generation)) this.fail();
+    } catch (error) {
+      if (this.current(generation)) this.fail(error instanceof CopyKept ? error.message : undefined);
     } finally {
       if (this.current(generation)) this.publish({ busy: false });
     }
@@ -489,7 +490,7 @@ export class ProductWorkspaceController {
   private publish(update: Partial<ProductWorkspaceState>): void {
     if (!this.closed) this.frame.next({ ...this.frame.value, ...update });
   }
-  private fail(): void {
-    this.publish({ status: 'failed', message: '同步操作未确认，本机内容和未确认改动保留。请重试或重新验证当前账号。' });
+  private fail(message = '同步操作未确认，本机内容和未确认改动保留。请重试或重新验证当前账号。'): void {
+    this.publish({ status: 'failed', message });
   }
 }

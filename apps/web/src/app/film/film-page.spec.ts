@@ -479,7 +479,7 @@ describe('成片工程页面', () => {
       page.source.works.next(page.source.works.value.slice(0, 1));
       await page.press('导出视频');
       expect(runs).toHaveLength(0);
-      expect(page.element.textContent).toContain('「甲」没有导出成功：第 2 个镜头的图片不在本机');
+      expect(page.element.textContent).toContain('「甲」没有导出成功：镜头「乙」的图片不在本机');
       expect(page.button('导出视频').disabled).toBe(true);
       expect(page.shots()[1].textContent).toContain('没有图片');
       expect(page.shots()[0].querySelector('img')).not.toBeNull();

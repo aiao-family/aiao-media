@@ -1,11 +1,16 @@
 import type { GenerationJobSummary, PublicWorkPayload } from '@aiao-media/api-contracts';
+import { createFilmProject, createFilmShot } from '@aiao-media/domain/film';
+import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { Subject } from 'rxjs';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ImageSyncSelection } from '../local-data/image-sync-selection';
 import type { LocalWorkSummary } from '../local-data/index';
+import * as encoding from './film/film-encoding';
 import { FilmExportRunning } from './film/film-export-running';
+import { fakeStore, stubCanvas, uuid } from './film/film-fixture';
+import * as format from './film/film-format';
 import { LocalImageMvp } from './local-image-mvp';
 import { MediaGeneration } from './media-generation/media-generation';
 import { PromptInput } from './prompts/prompt-input';
@@ -146,6 +151,7 @@ describe('多媒体侧边栏导航', () => {
 });
 
 describe('图文成片页面', () => {
+  const local = '10000000-0000-4000-8000-000000000001';
   async function filmRig() {
     vi.spyOn(window, 'scrollTo').mockImplementation(() => undefined);
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({} as never);
@@ -263,6 +269,80 @@ describe('图文成片页面', () => {
     );
     await r.settle();
     expect(alert()).toBeNull();
+    r.session.close();
+  });
+
+  it.each([
+    ['做完', '「第一句」已导出，存在图库里。'],
+    ['失败', '「第一句」没有导出成功']
+  ])('等着换副本时导出%s：结果留在成片页上，用户点了「现在换过去」才换', async (how, result) => {
+    const r = await filmRig();
+    stubCanvas();
+    HTMLImageElement.prototype.decode = async () => undefined;
+    onTestFinished(() => void Reflect.deleteProperty(HTMLImageElement.prototype, 'decode'));
+    vi.spyOn(format, 'filmEncoderGaps').mockResolvedValue([]);
+    let end!: { finish(): void; fail(error: Error): void };
+    vi.spyOn(encoding, 'runFilmEncoding').mockImplementation(
+      () => new Promise<void>((finish, fail) => (end = { finish, fail }))
+    );
+    const source = fakeStore(1);
+    const project = createFilmProject(uuid(9), [{ ...createFilmShot(uuid(901), uuid(100)), text: '第一句' }]);
+    source.saved.set(project.id, { project: { ...project, narration: false }, revision: 1 });
+    r.component.mediaStore.set(source.store);
+    r.component.navigate('film');
+    await r.settle();
+    const press = async (name: string) => {
+      const buttons = [...r.element.querySelectorAll('button')];
+      buttons.find(item => (item.getAttribute('aria-label') ?? item.textContent)?.trim() === name)!.click();
+      for (let round = 0; round < 4; round++) await r.settle();
+    };
+    await press('打开 第一句');
+    await press('导出视频');
+    const inner = r.component as unknown as { followWorkspace(id: string): Promise<void> };
+    vi.spyOn(inner, 'followWorkspace').mockRejectedValue(new FilmExportRunning());
+    r.component.onWorkspaceChanged(new StorageEvent('storage', { key: 'aiao-local-profile-v1', newValue: 'other' }));
+    const notice = () => r.element.querySelector('.notice [role=alert]')!;
+    await vi.waitFor(async () => {
+      await r.settle();
+      expect(notice().textContent).toContain('正在导出视频，先不换本机工作区');
+    });
+    if (how === '做完') end.finish();
+    else end.fail(new Error('encoder crashed'));
+    await vi.waitFor(async () => {
+      await r.settle();
+      expect(notice().textContent).toContain('还是原来那一份');
+    });
+    expect(r.element.querySelector('app-film-export-panel')!.textContent).toContain(result);
+    const ask = vi.spyOn(r.component, 'switchNow').mockResolvedValue();
+    const buttons = [...notice().parentElement!.querySelectorAll('button')];
+    expect(buttons.map(button => button.textContent!.trim())).toEqual(['现在换过去']);
+    buttons[0].click();
+    expect(ask).toHaveBeenCalledOnce();
+    r.session.close();
+  });
+
+  it('导出途中，账号窗口里不能换副本、接入旧副本，旁边写着原因；结束以后可以', async () => {
+    const r = await filmRig();
+    vi.spyOn(r.component.adminApi, 'credits').mockRejectedValue(new Error('没有网络'));
+    const exporting = signal(true);
+    Object.assign(r.component, { film: signal({ exporting, flush: async () => undefined }) });
+    r.component.authUser.set({ id: 'fixture-account', email: null });
+    r.component.availableProfiles.set([local, 'other'].map(id => ({ id, account: null, binding: null })));
+    r.component.currentProfileId.set(local);
+    r.component.previousCopies.set([{ id: 'old', synced: false, adoptable: true }]);
+    r.component.authOpen.set(true);
+    const state = async () => {
+      const text = await r.settle();
+      const adopt = [...r.element.querySelectorAll('button')].find(item => item.textContent!.trim() === '接入旧副本')!;
+      return [
+        r.element.querySelector<HTMLSelectElement>('#workspace-profile')!.disabled,
+        adopt.disabled,
+        text.includes('正在导出视频，结束或取消以后才能换本机副本、接入旧副本。')
+      ];
+    };
+    expect(await state()).toEqual([true, true, true]);
+    exporting.set(false);
+    expect(await state()).toEqual([false, false, false]);
     r.session.close();
   });
 

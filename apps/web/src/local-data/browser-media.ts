@@ -1864,10 +1864,11 @@ export class LocalMediaStore {
       return operation();
     });
   }
-  /** 占住导出再做。已经有窗口在导出时不等，直接说明。 */
+  /** 占住导出再做。已经有窗口占着时不等，直接说明：在导出，或者在导入备份、换工作区。 */
   private whenExporting<T>(operation: () => Promise<T>): Promise<T> {
     return navigator.locks.request(filmExportLock(this.userId), { ifAvailable: true }, lock => {
-      if (!lock) throw new LocalMediaError('conflict', '另一个窗口正在导出成片，等它做完再试。');
+      if (!lock)
+        throw new LocalMediaError('conflict', '另一个窗口正在导出成片，或者正在导入备份、换本机工作区，请稍后再试。');
       return operation();
     });
   }

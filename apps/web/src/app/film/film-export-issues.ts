@@ -37,16 +37,24 @@ export interface FilmExportIssues {
   notes: string[];
 }
 
-/** 导出前检查：素材缺了、文案和配音对不上时不能导出，其余只提醒。 */
-export function filmExportIssues(project: FilmProject, sources: FilmExportSources): FilmExportIssues {
+/** 消息里怎么指明镜头。`at` 是它在工程里排第几。 */
+export type FilmShotNames = (affected: readonly { shot: FilmShot; at: number }[]) => string;
+const byPosition: FilmShotNames = affected => `第 ${affected.map(({ at }) => at).join('、')} 个镜头`;
+
+/** 导出前检查：素材缺了、文案和配音对不上时不能导出，其余只提醒。默认按现在的顺序数镜头。 */
+export function filmExportIssues(
+  project: FilmProject,
+  sources: FilmExportSources,
+  naming: FilmShotNames = byPosition
+): FilmExportIssues {
   const { images, audio, crowded } = sources;
   if (!audio || project.shots.some(shot => (images.get(shot.imageJobId) ?? 'loading') === 'loading'))
     return { loading: true, blocking: [], notes: [] };
 
   /** 有这个问题的镜头是哪几个，后面接上说明。没有就不说。 */
   const about = (affected: (shot: FilmShot) => boolean, message: string): string[] => {
-    const at = project.shots.flatMap((shot, index) => (affected(shot) ? [index + 1] : []));
-    return at.length ? [`第 ${at.join('、')} 个镜头${message}`] : [];
+    const found = project.shots.map((shot, index) => ({ shot, at: index + 1 })).filter(({ shot }) => affected(shot));
+    return found.length ? [`${naming(found)}${message}`] : [];
   };
   const lost = (shot: FilmShot): boolean => {
     const voice = playedVoice(project, shot);

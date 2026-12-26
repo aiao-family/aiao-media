@@ -4,7 +4,7 @@ import type { LocalFilmSummary, LocalMediaStore } from '../../local-data';
 import { LocalMediaError } from '../../local-data/local-media-error';
 import { nativeBackend } from '../../platform/local-backend';
 import { FilmGapError, FilmSpaceError, FilmStalledError, runFilmEncoding } from './film-encoding';
-import { filmExportIssues, FilmSourceError, readFilmSource } from './film-export-issues';
+import { filmExportIssues, FilmSourceError, readFilmSource, type FilmShotNames } from './film-export-issues';
 import type { FilmGap } from './film-format';
 import { FilmSoundTrack } from './film-sound';
 
@@ -23,6 +23,17 @@ export function filmName(title: string): string {
   const letters = [...title];
   return `「${letters.length > 20 ? `${letters.slice(0, 20).join('')}…` : title}」`;
 }
+
+/** 说的是开始导出时的那一份，之后顺序可能变了：有文案的按文案点名，最多列三个。 */
+const byText: FilmShotNames = affected => {
+  const names = affected.flatMap(({ shot }) => (shot.text.trim() ? [filmName(shot.text.trim())] : []));
+  const blank = affected.filter(({ shot }) => !shot.text.trim()).map(({ at }) => at);
+  const more = names.length > 3 ? `等 ${names.length} 个镜头` : '';
+  return [
+    ...(names.length ? [`镜头${names.slice(0, 3).join('、')}${more}`] : []),
+    ...(blank.length ? [`开始导出时的第 ${blank.join('、')} 个镜头`] : [])
+  ].join('和');
+};
 
 /** 这里不能导出时可以换用什么。 */
 const elsewhere = (native: boolean): string =>
@@ -171,6 +182,6 @@ export class FilmExporter {
     const voices = project.shots.flatMap(({ id, voice }) => (voice && !lost.get(id)?.voice ? [voice.jobId] : []));
     const audio = new Set([...voices, ...(project.music && !music ? [project.music.jobId] : [])]);
     audio.delete(unreadable);
-    return filmExportIssues(project, { images: new Map(images), audio, crowded: new Set() }).blocking.join('');
+    return filmExportIssues(project, { images: new Map(images), audio, crowded: new Set() }, byText).blocking.join('');
   }
 }

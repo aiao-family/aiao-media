@@ -87,7 +87,7 @@ describe('导出一条成片', () => {
     [new FilmStalledError(), /没有反应.*再试一次.*Chrome 或 Edge/],
     [new FilmSpaceError(), /空间不足/],
     [new DOMException('full', 'QuotaExceededError'), /空间不足/],
-    [new LocalMediaError('conflict', '另一个窗口正在导出成片，等它做完再试。'), /另一个窗口正在导出成片/],
+    [new LocalMediaError('conflict', '本机工作区正忙，请稍后再试。'), /本机工作区正忙/],
     [new Error('encoder crashed'), /可以再试一次.*encoder crashed/]
   ])('失败时说明原因：%s', async (error, message) => {
     const page = rig();
@@ -146,8 +146,30 @@ describe('导出一条成片', () => {
     page.source.works.next(page.source.works.value.slice(0, 1));
     await page.exporter.start(project, '第一句');
     expect(page.run).not.toHaveBeenCalled();
-    expect(page.exporter.problem()).toContain('第 2 个镜头的图片不在本机');
+    expect(page.exporter.problem()).toContain('开始导出时的第 2 个镜头的图片不在本机');
     expect(page.exporter.busy()).toBe(false);
+  });
+
+  it('声音已经不在本机：点了就说，不等编码到那里', async () => {
+    const page = rig();
+    page.source.audio.next([]);
+    await page.exporter.start({ ...project, music: { jobId: uuid(301) } }, '第一句');
+    expect([page.run.mock.calls.length, page.source.calls.saveFilm.mock.calls.length]).toEqual([0, 0]);
+    expect(page.exporter.problem()).toBe('「第一句」没有导出成功：背景音乐不在本机，请换一段或不用音乐。');
+  });
+
+  it('有文案的镜头按文案点名：导出途中调过顺序，也不会指到别的镜头上', async () => {
+    const lost = async (...texts: string[]) => {
+      const page = rig();
+      const shots = texts.map((text, n) => ({ ...createFilmShot(uuid(10 + n), uuid(900)), text }));
+      await page.exporter.start({ ...project, shots }, '片名');
+      return page.exporter.problem().replace(/^「片名」没有导出成功：(.*)的图片不在本机，请换图或删除镜头。$/, '$1');
+    };
+    expect(await lost(' 丙 ')).toBe('镜头「丙」');
+    expect(await lost('甲', '  ', '一'.repeat(21), '')).toBe(
+      `镜头「甲」、「${'一'.repeat(20)}…」和开始导出时的第 2、4 个镜头`
+    );
+    expect(await lost('甲', '乙', '丙', '丁')).toBe('镜头「甲」、「乙」、「丙」等 4 个镜头');
   });
 
   it('图片登记还在、文件读不出来，也说是哪个镜头', async () => {
@@ -157,10 +179,10 @@ describe('导出一条成片', () => {
       return { blob: new Blob([jobId]) };
     });
     await page.exporter.start(project, '第一句');
-    expect(page.exporter.problem()).toContain('第 1、3 个镜头的图片不在本机');
+    expect(page.exporter.problem()).toContain('开始导出时的第 1、3 个镜头的图片不在本机');
   });
 
-  it('导出途中删了后面要用的声音：说清是哪个镜头；数据锁上了照原样说', async () => {
+  it('导出途中后面要用的声音删了、读不出来：说清是哪个镜头；数据锁上了照原样说', async () => {
     vi.stubGlobal('OfflineAudioContext', class {});
     const page = rig();
     page.source.audio.next([clip(300, '乙', false, 1), clip(301, '轻快的钢琴', true, 9)]);
@@ -181,10 +203,18 @@ describe('导出一条成片', () => {
     page.source.audio.next(page.source.audio.value.slice(1));
     page.fail(await first.encoding.sound(0, 270).catch((error: unknown) => error));
     await first.done;
-    expect(page.exporter.problem()).toContain('第 2 个镜头的配音不在本机');
+    expect(page.exporter.problem()).toContain('镜头「乙」的配音不在本机');
     expect(page.exporter.problem()).not.toContain('背景音乐');
 
+    // 登记还在，文件读不出来
     page.source.audio.next([clip(300, '乙', false, 1), clip(301, '轻快的钢琴', true, 9)]);
+    page.run.mockClear();
+    const unreadable = await mixed();
+    page.source.calls.assetBlob.mockRejectedValueOnce(new LocalMediaError('corrupt', '作品文件未就绪。'));
+    page.fail(await unreadable.encoding.sound(0, 270).catch((error: unknown) => error));
+    await unreadable.done;
+    expect(page.exporter.problem()).toContain('镜头「乙」的配音不在本机');
+
     page.run.mockClear();
     const second = await mixed();
     page.source.calls.assetBlob.mockRejectedValue(new LocalMediaError('locked', '本地数据已锁定。'));
