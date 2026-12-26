@@ -5,15 +5,18 @@ import type {
   TextToSpeechCapability
 } from '@aiao-media/api-contracts';
 import { AUDIO_DURATION_MAX_MS, AUDIO_TEXT_MAX_LENGTH, AUDIO_WAV_MAX_BYTES } from '@aiao-media/api-contracts';
-import type { FilmProject } from '@aiao-media/domain/film';
+import { FILM_FPS, filmFrameSize, type FilmProject } from '@aiao-media/domain/film';
 import { BehaviorSubject, map } from 'rxjs';
 import { vi } from 'vitest';
 import type {
+  FilmPart,
   FilmProjectSnapshot,
   LocalAssetSummary,
   LocalFilmProjectSummary,
+  LocalFilmSummary,
   LocalMediaStore,
-  LocalWorkSummary
+  LocalWorkSummary,
+  NewFilm
 } from '../../local-data';
 import type { LocalWorkQuery } from '../../local-data/index';
 import { LocalMediaError } from '../../local-data/local-media-error';
@@ -23,6 +26,15 @@ import * as relayApi from '../relay-task-client';
 
 /** 测试用的标识，第 n 个。 */
 export const uuid = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, '0')}`;
+
+/** 测试用的声音。 */
+export const speaker = {
+  providerInstanceId: uuid(90),
+  modelId: 'speech',
+  language: 'zh-CN',
+  voiceId: 'voice',
+  speed: 1
+};
 
 /** 画布在 jsdom 里不能用，换成只会量字宽的：一个字的宽度等于字号。 */
 export function stubCanvas() {
@@ -190,6 +202,7 @@ export function fakeStore(images: number) {
   };
   const saved = new Map<string, FilmProjectSnapshot>();
   const broken = new Set<string>();
+  const films: LocalFilmSummary[] = [];
   const store = {
     works$: ({ offset = 0, limit = 24 }: LocalWorkQuery = {}) =>
       works.pipe(map(items => items.slice(offset, offset + limit))),
@@ -265,7 +278,30 @@ export function fakeStore(images: number) {
     deleteFilmProject: vi.fn(async (id: string) => {
       saved.delete(id);
       broken.delete(id);
-    })
+    }),
+    backupImage: vi.fn(async (jobId: string) => {
+      if (!works.value.some(work => work.jobId === jobId)) throw new LocalMediaError('corrupt', '没有这张图片');
+      return { blob: new Blob([jobId]) };
+    }),
+    saveFilm: vi.fn(async (film: NewFilm, write: (part: FilmPart) => Promise<void>, signal?: AbortSignal) => {
+      await write({ directory: 'parts', name: `film-${film.id}.mp4` });
+      signal?.throwIfAborted();
+      const { id, title, frame, frameCount } = film;
+      const durationMs = Math.round((frameCount * 1000) / FILM_FPS);
+      films.push({ kind: 'film', id, title, ...filmFrameSize(frame), durationMs, bytes: 10, status: 'saved' });
+      return films[films.length - 1];
+    }),
+    filmBlob: vi.fn(async (id: string) => new Blob([id], { type: 'video/mp4' }))
   };
-  return { store: store as unknown as LocalMediaStore, calls: store, saved, broken, works, audio, preferences, book };
+  return {
+    store: store as unknown as LocalMediaStore,
+    calls: store,
+    saved,
+    broken,
+    films,
+    works,
+    audio,
+    preferences,
+    book
+  };
 }

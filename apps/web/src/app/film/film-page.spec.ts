@@ -5,7 +5,9 @@ import { ProviderFailure } from '../local-provider';
 import { freeLocks } from '../media-generation/queued-locks.fixture';
 import type { ProductClient } from '../product-client';
 import { WorkVisibleDirective } from '../work-visible.directive';
+import * as encoding from './film-encoding';
 import { clip, fakeAudio, fakePlatform, fakeStore, speech, speechCatalog, stubCanvas, uuid } from './film-fixture';
+import * as format from './film-format';
 import { FilmPage } from './film-page';
 
 const film = (id: number, ...texts: string[]): FilmProject =>
@@ -31,6 +33,7 @@ describe('成片工程页面', () => {
     let next = 0;
     vi.spyOn(crypto, 'randomUUID').mockImplementation(() => uuid(++next) as ReturnType<Crypto['randomUUID']>);
     HTMLImageElement.prototype.decode = async () => undefined;
+    vi.spyOn(format, 'filmEncoderGaps').mockResolvedValue([]);
   });
   afterEach(() => {
     TestBed.resetTestingModule();
@@ -299,11 +302,10 @@ describe('成片工程页面', () => {
     expect(source.calls.previewImage).toHaveBeenCalledTimes(2);
   });
 
-  it('说明工程不同步、不在备份里，还不能导出', async () => {
+  it('说明工程不同步、不在备份里', async () => {
     const page = await rig(fakeStore(1));
     expect(page.element.textContent).toContain('不会同步');
     expect(page.element.textContent).toContain('不在本机备份里');
-    expect(page.element.textContent).toContain('还不能导出');
   });
 
   it('很快连点两个工程的「打开」，以后点的为准', async () => {
@@ -347,6 +349,122 @@ describe('成片工程页面', () => {
     await page.press('用 1 张图片新建');
     expect(page.texts()).toEqual(['']);
     expect(source.saved.size).toBe(2);
+  });
+
+  describe('导出', () => {
+    /** 编码的替身：由用例决定什么时候做完。 */
+    function fakeEncoding() {
+      const runs: { ratio(value: number): void; finish(): void }[] = [];
+      vi.spyOn(encoding, 'runFilmEncoding').mockImplementation(
+        ({ progress, signal }) =>
+          new Promise<void>((resolve, reject) => {
+            runs.push({ ratio: progress, finish: resolve });
+            signal.addEventListener('abort', () => reject(signal.reason));
+          })
+      );
+      return runs;
+    }
+    async function openFilm(source = fakeStore(2)) {
+      const project = { ...film(9, '甲', '乙'), narration: false };
+      source.saved.set(project.id, { project, revision: 1 });
+      const page = await rig(source);
+      await page.press('打开 甲');
+      return { ...page, source };
+    }
+
+    it('显示进度，做完可以下载或去图库看；导出时照常编辑', async () => {
+      const runs = fakeEncoding();
+      const page = await openFilm();
+      await page.press('导出视频');
+      expect(page.element.textContent).toContain('正在检查这台设备');
+      runs[0].ratio(0.426);
+      await page.settle();
+      expect(page.element.querySelector('progress')!.value).toBeCloseTo(0.426);
+      expect(page.element.textContent).toContain('42%');
+      await page.change(page.shots()[0].querySelector('textarea')!, '改过了');
+      runs[0].finish();
+      await page.settle();
+      expect(page.source.films.map(item => item.title)).toEqual(['甲']);
+      expect(page.element.textContent).toContain('「甲」已导出');
+      const opened = vi.fn();
+      page.component.openLibrary.subscribe(opened);
+      await page.press('去图库看');
+      expect(opened).toHaveBeenCalledOnce();
+      // 还可以再导出一条
+      expect(page.button('导出视频').disabled).toBe(false);
+    });
+
+    it('取消以后说明没有留下文件，焦点回到导出按钮', async () => {
+      fakeEncoding();
+      const page = await openFilm();
+      await page.press('导出视频');
+      await page.press('取消导出');
+      expect(page.element.textContent).toContain('已取消导出');
+      expect(page.source.films).toEqual([]);
+      expect(document.activeElement).toBe(page.button('导出视频'));
+    });
+
+    it('回到全部成片还看得到进度，可以取消', async () => {
+      const runs = fakeEncoding();
+      const page = await openFilm();
+      await page.press('导出视频');
+      runs[0].ratio(0.1);
+      await page.press('返回全部成片');
+      expect(page.element.textContent).toContain('10%');
+      runs[0].finish();
+      await page.settle();
+      expect(page.element.textContent).toContain('「甲」已导出');
+    });
+
+    it('导出时关页或刷新，浏览器会先问；没在导出时不问', async () => {
+      const runs = fakeEncoding();
+      const page = await openFilm();
+      const closing = () => {
+        const event = new Event('beforeunload', { cancelable: true });
+        window.dispatchEvent(event);
+        return event.defaultPrevented;
+      };
+      expect(closing()).toBe(false);
+      await page.press('导出视频');
+      expect([closing(), page.component.exporting()]).toEqual([true, true]);
+      await expect(page.component.leave()).rejects.toThrow('正在导出视频');
+      runs[0].finish();
+      await page.settle();
+      expect([closing(), page.component.exporting()]).toEqual([false, false]);
+      await expect(page.component.leave()).resolves.toBeUndefined();
+    });
+
+    it('缺素材、文案和配音对不上时不能导出，解决以后就可以', async () => {
+      const page = await openFilm(fakeStore(1));
+      expect(page.button('导出视频').disabled).toBe(true);
+      expect(page.element.querySelector('#film-export-help')!.textContent).toContain('第 2 个镜头的图片不在本机');
+      await page.press('删除第 2 个镜头');
+      expect(page.button('导出视频').disabled).toBe(false);
+    });
+
+    it('浏览器缺少编码能力时，一进来就说明，也不能点导出', async () => {
+      vi.mocked(format.filmEncoderGaps).mockResolvedValue(['audio']);
+      const source = fakeStore(2);
+      const project = { ...film(9, '甲', '乙'), narration: false };
+      source.saved.set(project.id, { project, revision: 1 });
+      const page = await rig(source);
+      expect(page.element.textContent).toContain('缺少声音编码（AAC）');
+      expect(page.element.textContent).toContain('工程搬不到别的浏览器');
+      await page.press('打开 甲');
+      expect(page.button('导出视频').disabled).toBe(true);
+      expect(page.element.querySelector('#film-export-help')!.textContent).toContain('缺少声音编码（AAC）');
+    });
+
+    it('换了工作区就停下，不在另一个工作区里显示', async () => {
+      fakeEncoding();
+      const page = await openFilm();
+      await page.press('导出视频');
+      page.fixture.componentRef.setInput('store', fakeStore(1).store);
+      await page.settle();
+      expect(page.source.films).toEqual([]);
+      expect(page.element.querySelector('progress')).toBeNull();
+      expect(page.element.textContent).not.toContain('已取消导出');
+    });
   });
 
   describe('背景音乐', () => {

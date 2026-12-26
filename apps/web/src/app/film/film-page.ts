@@ -42,6 +42,10 @@ import { confirmAction } from '../../platform/local-backend';
 import type { ProductClient } from '../product-client';
 import type { SignInState } from '../task-review';
 import { filmContext, filmSubtitleLayout } from './film-canvas';
+import { filmExportIssues } from './film-export-issues';
+import { FilmExportPanel } from './film-export-panel';
+import { FilmExporter, filmGapMessage } from './film-exporter';
+import { filmEncoderGaps } from './film-format';
 import { FilmImages, type FilmImage } from './film-images';
 import { FilmMusicPanel, FilmMusicPicker, type FilmAudioWork } from './film-music';
 import { FilmPicker, type FilmPickPurpose } from './film-picker';
@@ -66,7 +70,16 @@ const seconds = (ms: number): string => (ms / 1000).toFixed(1);
 /** 图文成片：工程列表、镜头编辑和预览。离开这一页后组件还在，没写完的内容不会丢。 */
 @Component({
   selector: 'app-film-page',
-  imports: [FilmMusicPanel, FilmMusicPicker, FilmPicker, FilmPreview, FilmShotVoicePanel, FilmVoicePanel, FormsModule],
+  imports: [
+    FilmExportPanel,
+    FilmMusicPanel,
+    FilmMusicPicker,
+    FilmPicker,
+    FilmPreview,
+    FilmShotVoicePanel,
+    FilmVoicePanel,
+    FormsModule
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './film-page.html',
   styleUrl: './film-page.css'
@@ -104,12 +117,16 @@ export class FilmPage implements OnDestroy {
   /** 配音提交过或者扣过积分，可用的积分要重新读。 */
   readonly creditsChanged = output<void>();
   readonly openMusic = output<Event>();
+  readonly openLibrary = output<Event>();
 
   /** 还没读到时为空。 */
   readonly projects = signal<LocalFilmProjectSummary[] | null>(null);
   readonly project = signal<FilmProject | null>(null);
   readonly voices = signal<FilmVoices | null>(null);
   readonly sounds = signal<FilmSounds | null>(null);
+  readonly exporter = signal<FilmExporter | null>(null);
+  /** 这个环境不能导出的原因，能导出时是空的。工程换不了浏览器，所以一进来就要说。 */
+  readonly unsupported = signal('');
   /** 本机读得出来的音频，还没读到时为空。 */
   readonly audio = signal<readonly FilmAudioWork[] | null>(null);
   /** 正在选图。替换时记着是哪个镜头。 */
@@ -134,6 +151,18 @@ export class FilmPage implements OnDestroy {
     const project = this.project();
     const shots = project?.shots.filter(shot => !filmSubtitleLayout(this.measure, project, shot.text).fits);
     return new Set(shots?.map(shot => shot.id));
+  });
+
+  /** 导出前发现的问题。 */
+  readonly issues = computed(() => {
+    const project = this.project();
+    const audio = this.audio();
+    if (!project) return null;
+    return filmExportIssues(project, {
+      images: new Map([...this.states()].map(([jobId, image]) => [jobId, image.status])),
+      audio: audio && new Set(audio.map(work => work.jobId)),
+      crowded: this.crowded()
+    });
   });
 
   /** 跟着配音走的镜头，时长不能手动改。 */
@@ -167,6 +196,11 @@ export class FilmPage implements OnDestroy {
       const sounds = this.sounds();
       // 离开这一页，或者收起工程，读好的声音就放掉
       if (!this.active() || !this.project()) sounds?.release();
+    });
+    const visited = computed(() => this.active() && !!this.store());
+    effect(() => {
+      if (visited())
+        void filmEncoderGaps('16:9').then(gaps => this.unsupported.set(gaps.length ? filmGapMessage(gaps) : ''));
     });
     effect(() => {
       const images = this.images();
@@ -206,6 +240,7 @@ export class FilmPage implements OnDestroy {
     this.images()?.use([]);
     this.sounds()?.release();
     this.voices()?.close();
+    this.exporter()?.cancel();
   }
 
   /** 把没写的写完，写不进去不抛错。 */
@@ -213,7 +248,18 @@ export class FilmPage implements OnDestroy {
     await this.session()?.flush();
   }
 
-  /** 换到另一份本机副本之前调用，还有没存进去的就抛错。错误显示在别的页面上，要说清是哪一页的哪个工程。 */
+  /** 是不是正在导出。这时离开网页，这一条就没了。 */
+  exporting(): boolean {
+    return this.exporter()?.busy() ?? false;
+  }
+
+  /** 换到另一份本机副本之前调用：正在导出就先不换，还要把刚写的存好。 */
+  async leave(): Promise<void> {
+    if (this.exporting()) throw new Error('「图文成片」页面正在导出视频，请先取消导出，或等它做完。');
+    await this.checkpoint();
+  }
+
+  /** 把刚写的存好，存不进去就抛错。错误显示在别的页面上，要说清是哪一页的哪个工程。 */
   async checkpoint(): Promise<void> {
     try {
       await this.session()?.checkpoint();
@@ -325,6 +371,14 @@ export class FilmPage implements OnDestroy {
       this.focus(`film-text-${shots[0].id}`);
       await this.flush();
     }
+  }
+
+  /** 按现在的内容导出。先停下预览，免得两边抢着解码。 */
+  exportFilm(): void {
+    const project = this.project();
+    if (!project) return;
+    this.preview()?.pause();
+    void this.exporter()?.start(project, this.title(project));
   }
 
   pickMusic(): void {
@@ -460,6 +514,9 @@ export class FilmPage implements OnDestroy {
     this.images.set(store && new FilmImages(store));
     this.sounds()?.release();
     this.sounds.set(store && new FilmSounds(store));
+    // 换了工作区，原来那一条就不做了：没有做完的不会留下
+    this.exporter()?.cancel();
+    this.exporter.set(store && new FilmExporter(store));
     this.voices()?.close();
     this.voices.set(
       store &&

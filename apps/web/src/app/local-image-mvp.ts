@@ -1973,7 +1973,7 @@ export class LocalImageMvp implements OnInit, OnDestroy {
           if (localStorage.getItem('aiao-local-profile-v1') !== this.profileId)
             throw new Error('工作区已变化，请刷新后重试。');
           await this.studio?.flush();
-          await this.film()?.checkpoint();
+          await this.film()?.leave();
           const { LocalMediaStore } = await import('../local-data/index');
           const stagingKey = 'aiao-local-import-staging-v1';
           const previous = JSON.parse(localStorage.getItem(stagingKey) || 'null') as {
@@ -2700,7 +2700,7 @@ export class LocalImageMvp implements OnInit, OnDestroy {
       if (!profile || !this.canActivate(profile))
         throw new Error('请先退出当前账号，或登录此工作区绑定的账号后再切换。');
       await this.studio?.flush();
-      await this.film()?.checkpoint();
+      await this.film()?.leave();
       const { LocalMediaStore } = await import('../local-data/index');
       const target = await LocalMediaStore.open(workspace.id);
       await target.close();
@@ -3095,6 +3095,7 @@ export class LocalImageMvp implements OnInit, OnDestroy {
       (['dirty', 'saving', 'failed', 'conflict'].includes(this.draftStatus()) || (!this.studio && this.dirtyInput)) &&
         '没有保存成功的生图草稿',
       this.film()?.unsaved() && '没有保存成功的成片工程',
+      this.film()?.exporting() && '正在导出的成片',
       !kept && text && '媒体页里的文字'
     ].filter(Boolean);
     if (!lost.length) return true;
@@ -3563,7 +3564,7 @@ export class LocalImageMvp implements OnInit, OnDestroy {
     // 立刻画出来，等到下一帧的话这中间还能打字
     this.application.tick();
     await this.studio?.checkpoint();
-    await this.film()?.checkpoint();
+    await this.film()?.leave();
   }
   /** 换好了，或者没换成：新的那份读完草稿再让人写，不然刚打的几个字会盖掉存着的草稿。 */
   private async showWorkspace(): Promise<void> {

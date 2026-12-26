@@ -730,6 +730,7 @@
         [signInState]="signInState()"
         [store]="mediaStore()"
         (creditsChanged)="refreshCredits()"
+        (openLibrary)="navigate('library', $event)"
         (openMusic)="navigate('music', $event)"
         (openStudio)="navigate('studio', $event)"
       />

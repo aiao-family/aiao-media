@@ -216,6 +216,24 @@ describe('图文成片页面', () => {
     r.session.close();
   });
 
+  it('正在导出时不换工作区，日常同步照常；离开页面前先问一声', async () => {
+    const r = await filmRig();
+    r.component.navigate('film');
+    await r.settle();
+    vi.spyOn(r.component.film()!, 'exporting').mockReturnValue(true);
+    const inner = r.component as unknown as {
+      checkpoint(): Promise<void>;
+      leaveWorkspace(): Promise<void>;
+      readyToLeave(): Promise<boolean>;
+    };
+    await expect(inner.checkpoint()).resolves.toBeUndefined();
+    await expect(inner.leaveWorkspace()).rejects.toThrow('正在导出视频');
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    expect(await inner.readyToLeave()).toBe(false);
+    expect(confirm.mock.calls).toEqual([[expect.stringContaining('正在导出的成片')]]);
+    r.session.close();
+  });
+
   it('去统一登录前，没存进去的工程会先问一声', async () => {
     const r = await filmRig();
     r.component.navigate('film');
