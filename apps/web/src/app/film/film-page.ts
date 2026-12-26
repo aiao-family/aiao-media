@@ -21,11 +21,13 @@ import {
   type FilmShot,
   type FilmStyle
 } from '@aiao-media/domain/film';
+import { NgTemplateOutlet } from '@angular/common';
 import {
   afterNextRender,
   ChangeDetectionStrategy,
   Component,
   computed,
+  DestroyRef,
   effect,
   inject,
   Injector,
@@ -44,7 +46,8 @@ import type { SignInState } from '../task-review';
 import { filmContext, filmSubtitleLayout } from './film-canvas';
 import { filmExportIssues } from './film-export-issues';
 import { FilmExportPanel } from './film-export-panel';
-import { FilmExporter, filmGapMessage } from './film-exporter';
+import { FilmExportRunning } from './film-export-running';
+import { FilmExporter, filmGapMessage, filmName } from './film-exporter';
 import { filmEncoderGaps } from './film-format';
 import { FilmImages, type FilmImage } from './film-images';
 import { FilmMusicPanel, FilmMusicPicker, type FilmAudioWork } from './film-music';
@@ -78,14 +81,17 @@ const seconds = (ms: number): string => (ms / 1000).toFixed(1);
     FilmPreview,
     FilmShotVoicePanel,
     FilmVoicePanel,
-    FormsModule
+    FormsModule,
+    NgTemplateOutlet
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
+  host: { '(window:beforeunload)': 'askBeforeClosing($event)' },
   templateUrl: './film-page.html',
   styleUrl: './film-page.css'
 })
 export class FilmPage implements OnDestroy {
   private readonly injector = inject(Injector);
+  private readonly destroyRef = inject(DestroyRef);
   private readonly preview = viewChild(FilmPreview);
   private readonly measure = filmContext(document.createElement('canvas'));
   private readonly session = signal<FilmProjectSession | null>(null);
@@ -118,6 +124,8 @@ export class FilmPage implements OnDestroy {
   readonly creditsChanged = output<void>();
   readonly openMusic = output<Event>();
   readonly openLibrary = output<Event>();
+  /** 导出结束了，不管做没做成。内容是给人看的结果。 */
+  readonly exportEnded = output<string>();
 
   /** 还没读到时为空。 */
   readonly projects = signal<LocalFilmProjectSummary[] | null>(null);
@@ -253,9 +261,18 @@ export class FilmPage implements OnDestroy {
     return this.exporter()?.busy() ?? false;
   }
 
+  /** 正在导出就抛错。 */
+  requireIdle(): void {
+    if (this.exporting()) throw new FilmExportRunning();
+  }
+
+  cancelExport(): void {
+    this.exporter()?.cancel();
+  }
+
   /** 换到另一份本机副本之前调用：正在导出就先不换，还要把刚写的存好。 */
   async leave(): Promise<void> {
-    if (this.exporting()) throw new Error('「图文成片」页面正在导出视频，请先取消导出，或等它做完。');
+    this.requireIdle();
     await this.checkpoint();
   }
 
@@ -264,9 +281,8 @@ export class FilmPage implements OnDestroy {
     try {
       await this.session()?.checkpoint();
     } catch {
-      const title = this.title(this.project());
-      const name = title.length > 20 ? `${title.slice(0, 20)}…` : title;
-      throw new Error(`「图文成片」页面里的工程「${name}」还没有保存，请先回到那一页处理。`);
+      const name = filmName(this.title(this.project()));
+      throw new Error(`「图文成片」页面里的工程${name}还没有保存，请先回到那一页处理。`);
     }
   }
 
@@ -374,11 +390,27 @@ export class FilmPage implements OnDestroy {
   }
 
   /** 按现在的内容导出。先停下预览，免得两边抢着解码。 */
-  exportFilm(): void {
+  async exportFilm(): Promise<void> {
     const project = this.project();
-    if (!project) return;
+    const exporter = this.exporter();
+    if (!project || !exporter || exporter.busy()) return;
     this.preview()?.pause();
-    void this.exporter()?.start(project, this.title(project));
+    await exporter.start(project, this.title(project));
+    // 换了副本，或者页面已经关了
+    if (this.destroyRef.destroyed || exporter !== this.exporter()) return;
+    // 可能是图片在别处删了，缩略图还是之前读的
+    if (exporter.problem()) this.images()?.recheck();
+    this.exportEnded.emit(exporter.message());
+  }
+
+  /** 图库里删掉了一条成片。 */
+  forgetFilm(id: string): void {
+    this.exporter()?.forget(id);
+  }
+
+  /** 关掉网页，正在导出的就没了，让浏览器先问一声。 */
+  askBeforeClosing(event: Event): void {
+    if (this.exporting()) event.preventDefault();
   }
 
   pickMusic(): void {

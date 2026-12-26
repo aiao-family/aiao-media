@@ -16,6 +16,7 @@ function rig() {
     exclusive: async operation => operation()
   };
   return {
+    port,
     registry: new WorkspaceRegistry(id(3), port, () => id(++next)),
     persisted: () => stored?.payload ?? '',
     replace: (state: object) => (stored = { payload: JSON.stringify(state), revision: (stored?.revision ?? 0) + 1 })
@@ -28,6 +29,23 @@ describe('local workspace account registry', () => {
     expect(selected.selectedId).toBe(id(3));
     expect(selected.profiles[0].account).toBeNull();
     expect(selected.profiles[0].binding).toBeNull();
+  });
+  it('改选中的副本以前先问，不让改就什么都不写；没换副本的改动不问', async () => {
+    const r = rig();
+    await r.registry.prepareBinding(a);
+    const before = r.persisted();
+    const asked: string[] = [];
+    r.port.beforeSelect = profileId => {
+      asked.push(profileId);
+      throw new Error('正在导出');
+    };
+    await expect(r.registry.selectAccount(b)).rejects.toThrow('正在导出');
+    await expect(r.registry.prepareBinding(a, true)).rejects.toThrow('正在导出');
+    expect(r.persisted()).toBe(before);
+    expect(asked).toEqual([id(12), id(13)]);
+    // 退出账号只是暂停同步，还是同一份
+    const { selectedId } = await r.registry.selectAccount(null);
+    expect([selectedId, asked.length]).toEqual([id(3), 2]);
   });
   it('persists an idempotent pending intent and requires the exact receipt to activate it', async () => {
     const r = rig();

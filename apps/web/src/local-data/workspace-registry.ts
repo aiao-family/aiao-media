@@ -27,6 +27,8 @@ export interface WorkspaceRegistryPort {
   read(): Promise<{ payload: string; revision: number } | null>;
   write(payload: string, revision: number | null): Promise<void>;
   exclusive<T>(operation: () => Promise<T>): Promise<T>;
+  /** 要改选中的副本时，写入以前先问一声。抛错就整个不写。 */
+  beforeSelect?(profileId: string): void;
 }
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -283,7 +285,9 @@ export class WorkspaceRegistry {
       const row = await this.port.read();
       const state = this.decode(row);
       const before = JSON.stringify(state);
+      const { selectedId } = state;
       const result = operation(state);
+      if (state.selectedId !== selectedId) this.port.beforeSelect?.(state.selectedId);
       if (JSON.stringify(state) !== before) {
         state.generation++;
         await this.port.write(JSON.stringify(validate(state)), row?.revision ?? null);

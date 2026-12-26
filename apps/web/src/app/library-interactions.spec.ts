@@ -1,3 +1,4 @@
+import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LocalMediaWorkSummary } from '../local-data';
@@ -249,6 +250,7 @@ describe('图库里的成片', () => {
       height: 1920,
       durationMs: 65_400,
       bytes: 3 * 1024 * 1024,
+      createdAt: '2026-12-26T10:03:25.000Z',
       status: 'saved',
       ...patch
     }) as LocalMediaWorkSummary;
@@ -275,7 +277,7 @@ describe('图库里的成片', () => {
       [...card.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent!.includes(name))!.click();
       await settle();
     };
-    return { ...r, store, cards, press };
+    return { ...r, store, cards, press, settle };
   }
 
   it('排在前面，写明名称、时长、尺寸和大小，可以播放', async () => {
@@ -283,9 +285,57 @@ describe('图库里的成片', () => {
     expect(r.cards().map(card => card.querySelector('.card-title')!.textContent)).toEqual(['新的', '旧的', '一段配音']);
     const [card] = r.cards();
     expect(card.querySelector('.tag')!.textContent!.trim()).toBe('成片');
-    expect(card.querySelector('.work-meta')!.textContent).toBe('1:05 · 1080×1920 · 3.0 MB · MP4');
+    expect(card.querySelector('.work-meta')!.textContent).toMatch(/^1:05 · 1080×1920 · 3\.0 MB · MP4 · .+ 导出$/);
     await r.press(card, '播放预览');
     expect(r.cards()[0].querySelector('video')!.getAttribute('src')).toBe('blob:film-b');
+  });
+
+  it('同一个工程导出两次：卡片、按钮名称和删除前的询问都分得出是哪一条', async () => {
+    const later = { createdAt: '2026-12-26T10:04:05.000Z' };
+    const r = await films(film('b', '第一句', later), film('a', '第一句'));
+    const [first, second] = r.cards();
+    const meta = (card: HTMLElement) => card.querySelector('.work-meta')!.textContent!;
+    expect(meta(first)).toMatch(/:04:05 导出$/);
+    expect(meta(second)).toMatch(/:03:25 导出$/);
+    const labels = (card: HTMLElement) =>
+      [...card.querySelectorAll('.work-actions button')].map(button => button.getAttribute('aria-label'));
+    expect(labels(second)).toEqual([
+      expect.stringMatching(/^播放预览：第一句，.*:03:25 导出$/),
+      expect.stringMatching(/^下载：第一句，.*:03:25 导出$/),
+      expect.stringMatching(/^删除本机：第一句，.*:03:25 导出$/)
+    ]);
+    vi.mocked(window.confirm).mockReturnValueOnce(false);
+    await r.press(second, '删除本机');
+    expect(vi.mocked(window.confirm).mock.calls[0][0]).toMatch(/:03:25 导出的成片「第一句」/);
+  });
+
+  it('人在图库时成片做好了：列表里马上有，并说一声；用浏览器返回来也是新的', async () => {
+    const r = await films();
+    expect(r.cards()).toEqual([]);
+    r.store.listMedia.mockResolvedValue([film('b', '甲')]);
+    await r.component.filmEnded('「甲」已导出，存在图库里。');
+    await r.settle();
+    expect(r.cards()).toHaveLength(1);
+    expect(r.component.toast()).toBe('「甲」已导出，存在图库里。');
+
+    r.component.navigate('film');
+    r.component.toast.set('');
+    r.store.listMedia.mockResolvedValue([film('c', '乙'), film('b', '甲')]);
+    // 结果就写在这一页上，不用再说一遍
+    await r.component.filmEnded('「乙」已导出，存在图库里。');
+    expect(r.component.toast()).toBe('');
+    history.replaceState(null, '', '/library');
+    r.component.onPopState();
+    await r.settle();
+    expect(r.cards()).toHaveLength(2);
+  });
+
+  it('删掉以后告诉成片页，那里不再说它存在图库里', async () => {
+    const r = await films(film('b', '新的'));
+    const forget = vi.fn();
+    Object.assign(r.component, { film: signal({ forgetFilm: forget, flush: async () => undefined }) });
+    await r.press(r.cards()[0], '删除本机');
+    expect(forget).toHaveBeenCalledExactlyOnceWith('b');
   });
 
   it('下载原来的文件，不另外读一遍地址', async () => {

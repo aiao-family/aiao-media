@@ -9,6 +9,7 @@ export type FilmExportRequest =
   | { type: 'cancel' };
 /** 导出线程发回来的消息。 */
 export type FilmExportReply =
+  | { type: 'ready' }
   | { type: 'checked'; gaps: FilmGap[] }
   | { type: 'sound'; startFrame: number; frames: number }
   | { type: 'progress'; ratio: number }
@@ -30,6 +31,16 @@ export class FilmSpaceError extends Error {
   }
 }
 
+/** 试编码一直没有反应。可能是编码器不行，也可能只是页面被系统放慢了，分不出来。 */
+export class FilmStalledError extends Error {
+  constructor() {
+    super('试编码没有反应。');
+    this.name = 'FilmStalledError';
+  }
+}
+
+/** 导出程序点了导出才下载，网络慢时要等一阵。 */
+const LOAD_LIMIT_MS = 60_000;
 /** 试编码最多等多久。旧版 Safari 的编码器可能一直没有反应。 */
 const CHECK_LIMIT_MS = 10_000;
 /** 要求停下以后最多等多久。正常不到 0.2 秒，编码器没有反应时不能一直等。 */
@@ -61,19 +72,26 @@ export async function runFilmEncoding(encoding: FilmEncoding, create: () => Work
     resolve = done;
     reject = fail;
   });
-  let timer = window.setTimeout(() => reject(new FilmGapError(['trial'])), CHECK_LIMIT_MS);
+  let timer = 0;
+  /** 过了这么久还没有下一步，就按这个原因结束。 */
+  const within = (limitMs: number, reason: unknown) => {
+    clearTimeout(timer);
+    timer = window.setTimeout(() => reject(reason), limitMs);
+  };
   let stopped: unknown = null;
   /** 让线程停下，等它放开文件再报原因。 */
   const stop = (reason: unknown) => {
     stopped ??= reason;
     post({ type: 'cancel' });
-    clearTimeout(timer);
-    timer = window.setTimeout(() => reject(stopped), STOP_LIMIT_MS);
+    within(STOP_LIMIT_MS, stopped);
   };
   const cancel = () => stop(signal.reason);
 
   const answer = (reply: FilmExportReply): void => {
     switch (reply.type) {
+      case 'ready':
+        if (!stopped) within(CHECK_LIMIT_MS, new FilmStalledError());
+        break;
       case 'checked':
         if (reply.gaps.length) reject(new FilmGapError(reply.gaps));
         else if (!stopped) {
@@ -100,6 +118,7 @@ export async function runFilmEncoding(encoding: FilmEncoding, create: () => Work
   signal.addEventListener('abort', cancel, { once: true });
   worker.onerror = event => reject(new Error(event.message || '导出程序没有加载成功。'));
   worker.onmessage = ({ data }: MessageEvent<FilmExportReply>) => answer(data);
+  within(LOAD_LIMIT_MS, new Error('导出程序一直没有加载好，可能是网络太慢。'));
   post({ type: 'export', project, images, part });
   try {
     await finished;

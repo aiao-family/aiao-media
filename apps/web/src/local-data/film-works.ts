@@ -51,13 +51,16 @@ export interface LocalFilmSummary {
   height: number;
   durationMs: number;
   bytes: number;
+  /** 什么时候导出的。同一个工程可以导出好几条，靠它分辨。 */
+  createdAt: string;
   status: 'saved' | 'broken';
 }
 
 /** 成片在作品目录里的文件名。 */
 export const filmFileName = (id: string): string => `film-${id}.mp4`;
-const filmFile = /^film-[0-9a-f-]{36}\.mp4$/;
-/** 是不是成片的文件，用来找出没有登记的。 */
+// Chrome 写文件时先写进同名的 .crswap，写到一半被强行结束就留在那里
+const filmFile = /^film-[0-9a-f-]{36}\.mp4(\.crswap)?$/;
+/** 是不是成片的文件，写到一半的也算，用来找出没有登记的。 */
 export const isFilmFile = (name: string): boolean => filmFile.test(name);
 
 export function filmSummary(row: LocalFilmWork, present: boolean): LocalFilmSummary {
@@ -68,6 +71,7 @@ export function filmSummary(row: LocalFilmWork, present: boolean): LocalFilmSumm
     ...filmFrameSize(row.frame),
     durationMs: Math.round((row.frameCount * 1000) / FILM_FPS),
     bytes: row.bytes,
+    createdAt: new Date(row.createdAt).toISOString(),
     status: present ? 'saved' : 'broken'
   };
 }

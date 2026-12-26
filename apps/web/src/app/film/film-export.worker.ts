@@ -121,3 +121,5 @@ scope.onmessage = ({ data }) => {
       scope.postMessage({ type: 'failed', full: name === 'QuotaExceededError', message });
     });
 };
+// 程序加载好了，页面从这时起才算试编码的时间
+scope.postMessage({ type: 'ready' });

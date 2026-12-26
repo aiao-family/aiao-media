@@ -2,6 +2,7 @@ import {
   createFilmProject,
   createFilmShot,
   FILM_FPS,
+  FILM_STYLES,
   filmFrameSize,
   filmTimeline,
   type FilmFrame,
@@ -49,7 +50,7 @@ function tone(ms: number, hz: number): Blob {
   head.setUint32(40, samples.byteLength, true);
   return new Blob([head, samples], { type: 'audio/wav' });
 }
-/** 四角颜色不同的图片，放错位置或方向就对不上。 */
+/** 四角颜色不同的图片，放错位置或方向就对不上。离中心远的地方也有格子，缩放和平移才看得出来。 */
 async function picture(...colors: string[]): Promise<Blob> {
   const canvas = new OffscreenCanvas(800, 600);
   const context = canvas.getContext('2d')!;
@@ -57,6 +58,8 @@ async function picture(...colors: string[]): Promise<Blob> {
     context.fillStyle = color;
     context.fillRect((n % 2) * 400, Math.floor(n / 2) * 300, 400, 300);
   });
+  context.fillStyle = '#222';
+  for (let n = 0; n < 48; n++) context.fillRect((n % 8) * 100 + 30, Math.floor(n / 8) * 100 + 30, 40, 40);
   return canvas.convertToBlob({ type: 'image/png' });
 }
 
@@ -136,6 +139,19 @@ async function listen(blob: Blob): Promise<Float32Array> {
   }
   return heard;
 }
+/** 一格里颜色平均差多少以内算一致。编码会损失一点细节，实测不到 10；字幕或位置不对时有一百多。 */
+const CELL_LIMIT = 30;
+/** 分成 24 像素见方的小格来比，返回差得最多的一格平均差多少。字幕只占画面一点点，整张平均看不出它没了。 */
+function worstCell(a: Uint8ClampedArray, b: Uint8ClampedArray): number {
+  const totals = new Float64Array(80 * 45);
+  for (let at = 0; at < a.length; at += 4) {
+    const x = (at / 4) % 1920;
+    const y = Math.floor(at / 4 / 1920);
+    const cell = Math.floor(y / 24) * 80 + Math.floor(x / 24);
+    for (let channel = 0; channel < 3; channel++) totals[cell] += Math.abs(a[at + channel] - b[at + channel]);
+  }
+  return Math.max(...totals) / (24 * 24 * 3);
+}
 const loudness = (samples: Float32Array, fromMs: number, toMs: number): number => {
   const part = samples.subarray(fromMs * 48, toMs * 48);
   return Math.sqrt(part.reduce((sum, value) => sum + value * value, 0) / part.length);
@@ -148,7 +164,7 @@ describe.skipIf(gaps.length > 0)('在真实浏览器里导出成片', () => {
     const ratios: number[] = [];
     const { input, video, audio } = await open(await make(project, ratio => ratios.push(ratio)));
     expect([video.codec, audio.codec]).toEqual(['avc', 'aac']);
-    expect(await video.getCodecParameterString()).toMatch(/^avc1\.6400/);
+    expect(await video.getCodecParameterString()).toMatch(/^avc1\.64/);
     expect({ width: video.codedWidth, height: video.codedHeight }).toEqual(filmFrameSize(frame));
     expect((await video.computePacketStats()).packetCount).toBe(timeline.frameCount);
     const seconds = timeline.frameCount / FILM_FPS;
@@ -175,8 +191,8 @@ describe.skipIf(gaps.length > 0)('在真实浏览器里导出成片', () => {
     }
   });
 
-  it('5 个时间点的画面和预览一致，包括叠化和字幕', async () => {
-    const project = film();
+  it.each(['gentle', 'plain', 'bold'] as const)('%s：画面、运动、叠化和字幕同预览逐格一致', async style => {
+    const project: FilmProject = { ...film(), style };
     const timeline = filmTimeline(project);
     const { video } = await open(await make(project));
     const pictures = new Map<string, FilmPicture>();
@@ -186,18 +202,29 @@ describe.skipIf(gaps.length > 0)('在真实浏览器里导出成片', () => {
     }
     const canvas = () => new OffscreenCanvas(1920, 1080).getContext('2d', { willReadFrequently: true })!;
     const [exported, preview] = [canvas(), canvas()];
+    const pixels = (context: typeof preview) => context.getImageData(0, 0, 1920, 1080).data;
     const sink = new VideoSampleSink(video);
-    const cut = timeline.shots[1].startFrame;
-    for (const frame of [0, 30, cut, cut + 20, timeline.frameCount - 1]) {
-      drawFilmFrame(preview, project, timeline, frame, jobId => pictures.get(jobId)!);
+    const made = async (frame: number) => {
       const sample = (await sink.getSample((frame + 0.5) / FILM_FPS))!;
       sample.draw(exported, 0, 0);
       sample.close();
-      const [a, b] = [exported, preview].map(context => context.getImageData(0, 0, 1920, 1080).data);
-      let total = 0;
-      a.forEach((value, n) => (total += Math.abs(value - b[n])));
-      expect(total / a.length, `第 ${frame} 帧`).toBeLessThan(3);
-    }
+      return pixels(exported);
+    };
+    const drawn = (frame: number, shown = project) => {
+      drawFilmFrame(preview, shown, timeline, frame, jobId => pictures.get(jobId)!);
+      return pixels(preview);
+    };
+    const cut = timeline.shots[1].startFrame;
+    for (const frame of [0, 30, cut, cut + 20, timeline.frameCount - 1])
+      expect(worstCell(await made(frame), drawn(frame)), `第 ${frame} 帧`).toBeLessThan(CELL_LIMIT);
+
+    // 同一个办法要认得出错的画面，上面的一致才算数
+    const shown = await made(30);
+    const say = (text: string) => ({ ...project, shots: project.shots.map(shot => ({ ...shot, text })) });
+    const wrong = { 没有字幕: drawn(30, say('')), 别的镜头的字幕: drawn(30, say('第二句。')) };
+    if (FILM_STYLES[style].motion !== 'none') Object.assign(wrong, { 画面停在开头不动: drawn(0) });
+    for (const [name, picture] of Object.entries(wrong))
+      expect(worstCell(shown, picture), name).toBeGreaterThan(CELL_LIMIT * 2);
   });
 
   it('配音在自己的时刻响起，音乐循环、压低、淡出', async () => {

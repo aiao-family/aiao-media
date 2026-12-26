@@ -55,6 +55,7 @@ import {
   recoverNotebookConflict,
   validateNotebook
 } from './draft-notebook';
+import { filmExportLock } from './film-export-lock';
 import {
   filmProjectPayload,
   filmProjectSummary,
@@ -553,7 +554,6 @@ const requireJpegSchema = (userId: string) =>
   raiseLocalSchema(userId, 2, '无法记录图片格式版本，原数据未更改，JPEG 未保存。');
 const requireFilmSchema = (userId: string) =>
   raiseLocalSchema(userId, 3, '无法记录本机数据版本，原数据未更改，成片没有保存。');
-const filmExportLock = (userId: string): string => `aiao-media-film-export-${userId}`;
 const hex = (buffer: ArrayBuffer) => Array.from(new Uint8Array(buffer), v => v.toString(16).padStart(2, '0')).join('');
 async function digest(blob: Blob): Promise<string> {
   return hex(await crypto.subtle.digest('SHA-256', await blob.arrayBuffer()));

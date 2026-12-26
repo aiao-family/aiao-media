@@ -54,6 +54,20 @@ describe('成片用到的图片', () => {
     expect(port.release.mock.calls).toEqual([['blob:b']]);
   });
 
+  it('重新核对：读的时候照旧显示，还在的换成新读的，没了的标为没有，旧地址都放掉', async () => {
+    const { port, images, waiting, finish, status } = rig();
+    images.use(['a', 'b']);
+    await finish('a');
+    await finish('b');
+    images.recheck();
+    expect([status('a'), status('b')]).toEqual(['ready', 'ready']);
+    waiting.get('a')!.fail();
+    await finish('b', 'blob:b-again');
+    expect([status('a'), status('b')]).toEqual(['missing', 'ready']);
+    expect(images.states().get('b')).toMatchObject({ url: 'blob:b-again' });
+    expect(port.release.mock.calls.flat().sort()).toEqual(['blob:a', 'blob:b']);
+  });
+
   it('不用了就释放；还在读的，读完也释放', async () => {
     const { port, images, finish, status } = rig();
     images.use(['a', 'b']);

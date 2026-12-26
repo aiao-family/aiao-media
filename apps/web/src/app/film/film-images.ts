@@ -36,11 +36,18 @@ export class FilmImages {
     for (const [jobId, image] of next) if (!before.has(jobId)) void this.load(jobId, image);
   }
 
+  /** 重新读一遍，看是不是都还在。读的时候照旧显示。 */
+  recheck(): void {
+    for (const [jobId, image] of this.states()) if (image.status === 'ready') void this.load(jobId, image);
+  }
+
   /** `request` 是登记时放进去的那一份，换掉了就说明这次读取已经不算。 */
   private async load(jobId: string, request: FilmImage): Promise<void> {
     const image = await this.read(jobId);
-    if (this.states().get(jobId) === request) this.states.update(states => new Map(states).set(jobId, image));
-    else if (image.status === 'ready') this.port.release(image.url);
+    const current = this.states().get(jobId) === request;
+    if (current) this.states.update(states => new Map(states).set(jobId, image));
+    const unused = current ? request : image;
+    if (unused.status === 'ready') this.port.release(unused.url);
   }
 
   private async read(jobId: string): Promise<FilmImage> {

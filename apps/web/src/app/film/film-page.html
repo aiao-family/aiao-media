@@ -2,7 +2,16 @@
 @if (problem()) {
   <p class="notice" role="alert">{{ problem() }}</p>
 }
+<!-- 选图、选音乐时也要看得到进度，能取消 -->
+<ng-template #exportStatus>
+  @if (store(); as store) {
+    @if (exporter(); as exporter) {
+      <app-film-export-panel [exporter]="exporter" [store]="store" (openLibrary)="openLibrary.emit($event)" />
+    }
+  }
+</ng-template>
 @if (picking(); as picking) {
+  <ng-container [ngTemplateOutlet]="exportStatus" />
   @if (store(); as store) {
     <app-film-picker
       [limit]="pickLimit()"
@@ -14,6 +23,7 @@
     />
   }
 } @else if (pickingMusic()) {
+  <ng-container [ngTemplateOutlet]="exportStatus" />
   <!-- 离开这一页就收起，试听也跟着停；回来再打开 -->
   @if (active() && store(); as store) {
     <app-film-music-picker
@@ -245,11 +255,7 @@
       {{ unsupported() }}可以照常编辑和预览，但是工程搬不到别的浏览器，建议一开始就换过去做。
     </p>
   }
-  @if (store(); as store) {
-    @if (exporter(); as exporter) {
-      <app-film-export-panel [exporter]="exporter" [store]="store" (openLibrary)="openLibrary.emit($event)" />
-    }
-  }
+  <ng-container [ngTemplateOutlet]="exportStatus" />
   @if (projects()?.length === 0) {
     <p class="film-empty">还没有成片工程。从图库选几张图片就能开始。</p>
   }

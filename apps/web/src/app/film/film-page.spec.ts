@@ -1,6 +1,7 @@
 import { createFilmProject, createFilmShot, type FilmProject } from '@aiao-media/domain/film';
 import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { LocalMediaError } from '../../local-data/local-media-error';
 import { ProviderFailure } from '../local-provider';
 import { freeLocks } from '../media-generation/queued-locks.fixture';
 import type { ProductClient } from '../product-client';
@@ -354,11 +355,11 @@ describe('成片工程页面', () => {
   describe('导出', () => {
     /** 编码的替身：由用例决定什么时候做完。 */
     function fakeEncoding() {
-      const runs: { ratio(value: number): void; finish(): void }[] = [];
+      const runs: { ratio(value: number): void; finish(): void; fail(error: Error): void }[] = [];
       vi.spyOn(encoding, 'runFilmEncoding').mockImplementation(
         ({ progress, signal }) =>
           new Promise<void>((resolve, reject) => {
-            runs.push({ ratio: progress, finish: resolve });
+            runs.push({ ratio: progress, finish: resolve, fail: reject });
             signal.addEventListener('abort', () => reject(signal.reason));
           })
       );
@@ -399,6 +400,7 @@ describe('成片工程页面', () => {
       fakeEncoding();
       const page = await openFilm();
       await page.press('导出视频');
+      page.button('取消导出').focus();
       await page.press('取消导出');
       expect(page.element.textContent).toContain('已取消导出');
       expect(page.source.films).toEqual([]);
@@ -420,19 +422,144 @@ describe('成片工程页面', () => {
     it('导出时关页或刷新，浏览器会先问；没在导出时不问', async () => {
       const runs = fakeEncoding();
       const page = await openFilm();
-      const closing = () => {
-        const event = new Event('beforeunload', { cancelable: true });
-        window.dispatchEvent(event);
-        return event.defaultPrevented;
-      };
-      expect(closing()).toBe(false);
+      expect(asksFirst()).toBe(false);
       await page.press('导出视频');
-      expect([closing(), page.component.exporting()]).toEqual([true, true]);
+      expect([asksFirst(), page.component.exporting()]).toEqual([true, true]);
       await expect(page.component.leave()).rejects.toThrow('正在导出视频');
       runs[0].finish();
       await page.settle();
-      expect([closing(), page.component.exporting()]).toEqual([false, false]);
+      expect([asksFirst(), page.component.exporting()]).toEqual([false, false]);
       await expect(page.component.leave()).resolves.toBeUndefined();
+    });
+
+    /** 关页时浏览器会不会先问。 */
+    const asksFirst = () => {
+      const event = new Event('beforeunload', { cancelable: true });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+
+    it.each(['添加镜头', '更换第 1 个镜头的图片', '选择音乐'])(
+      '导出时打开「%s」：进度、取消和关页前的提醒都还在，做完也看得到',
+      async name => {
+        const runs = fakeEncoding();
+        const page = await openFilm();
+        await page.press('导出视频');
+        runs[0].ratio(0.3);
+        await page.press(name);
+        expect(page.element.textContent).toContain('30%');
+        expect(page.button('取消导出')).toBeTruthy();
+        expect(asksFirst()).toBe(true);
+        runs[0].finish();
+        await page.settle();
+        expect(page.element.textContent).toContain('「甲」已导出');
+        expect(asksFirst()).toBe(false);
+      }
+    );
+
+    it('说清是哪一部：换到别的工程，进度和失败都不会看成这一部的', async () => {
+      const runs = fakeEncoding();
+      const source = fakeStore(2);
+      source.saved.set(uuid(8), { project: { ...film(8, '丙'), narration: false }, revision: 1 });
+      const page = await openFilm(source);
+      const panel = () => page.element.querySelector('app-film-export-panel')!.textContent!;
+      await page.press('导出视频');
+      runs[0].ratio(0.2);
+      await page.press('返回全部成片');
+      await page.press('打开 丙');
+      expect(panel()).toContain('正在导出「甲」');
+      runs[0].fail(new Error('encoder crashed'));
+      await page.settle();
+      expect(panel()).toMatch(/「甲」没有导出成功.*encoder crashed/);
+    });
+
+    it('打开着的工程用的图片在别处删了：说清是哪个镜头，也不能再点导出', async () => {
+      const runs = fakeEncoding();
+      const page = await openFilm();
+      page.source.works.next(page.source.works.value.slice(0, 1));
+      await page.press('导出视频');
+      expect(runs).toHaveLength(0);
+      expect(page.element.textContent).toContain('「甲」没有导出成功：第 2 个镜头的图片不在本机');
+      expect(page.button('导出视频').disabled).toBe(true);
+      expect(page.shots()[1].textContent).toContain('没有图片');
+      expect(page.shots()[0].querySelector('img')).not.toBeNull();
+    });
+
+    it('上一条下载失败的提示不留给下一条', async () => {
+      const runs = fakeEncoding();
+      const page = await openFilm();
+      const make = async () => {
+        await page.press('导出视频');
+        runs.at(-1)!.finish();
+        await page.settle();
+      };
+      await make();
+      page.source.calls.filmBlob.mockRejectedValueOnce(new LocalMediaError('corrupt', '这条成片的文件已经不在本机'));
+      await page.press('下载视频');
+      expect(page.element.textContent).toContain('文件已经不在本机');
+      await make();
+      expect(page.element.textContent).toContain('「甲」已导出');
+      expect(page.element.textContent).not.toContain('文件已经不在本机');
+    });
+
+    it('导出结束告诉外层结果：做完、失败、取消都说；换了工作区就不说', async () => {
+      const runs = fakeEncoding();
+      const page = await openFilm();
+      const ended = vi.fn();
+      page.component.exportEnded.subscribe(ended);
+      await page.press('导出视频');
+      expect(ended).not.toHaveBeenCalled();
+      runs[0].finish();
+      await page.settle();
+      await page.press('导出视频');
+      runs[1].fail(new Error('encoder crashed'));
+      await page.settle();
+      await page.press('导出视频');
+      page.component.cancelExport();
+      await page.settle();
+      expect(ended.mock.calls.flat()).toEqual([
+        '「甲」已导出，存在图库里。',
+        expect.stringMatching(/^「甲」没有导出成功/),
+        '已取消导出「甲」，没有留下文件。'
+      ]);
+      await page.press('导出视频');
+      page.fixture.componentRef.setInput('store', fakeStore(1).store);
+      await page.settle();
+      expect(ended).toHaveBeenCalledTimes(3);
+    });
+
+    describe('键盘焦点', () => {
+      const region = (page: Awaited<ReturnType<typeof openFilm>>) =>
+        page.element.querySelector('app-film-export-panel [role=status]');
+      async function begin() {
+        const runs = fakeEncoding();
+        const page = await openFilm();
+        page.button('导出视频').focus();
+        await page.press('导出视频');
+        return { runs, page };
+      }
+
+      it('开始以后到「取消导出」，做完以后到结果上', async () => {
+        const { runs, page } = await begin();
+        const status = region(page);
+        expect(document.activeElement).toBe(page.button('取消导出'));
+        runs[0].finish();
+        await page.settle();
+        expect(document.activeElement).toBe(status);
+        // 读屏只播报已有区域里的变化，所以一直是同一个
+        expect(region(page)).toBe(status);
+        expect(status!.textContent).toContain('「甲」已导出');
+      });
+
+      it('取消以后还没停下时去写文案，不把焦点抢回来', async () => {
+        const { page } = await begin();
+        page.button('取消导出').click();
+        const text = page.shots()[0].querySelector('textarea')!;
+        text.focus();
+        await page.settle();
+        expect(region(page)!.textContent).toContain('已取消导出');
+        expect(document.activeElement).toBe(text);
+      });
     });
 
     it('缺素材、文案和配音对不上时不能导出，解决以后就可以', async () => {

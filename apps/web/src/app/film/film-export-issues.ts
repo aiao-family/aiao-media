@@ -1,4 +1,22 @@
 import { filmVoiceState, playedVoice, type FilmProject, type FilmShot } from '@aiao-media/domain/film';
+import { LocalMediaError } from '../../local-data/local-media-error';
+
+/** 导出要用的一份素材读不出来。 */
+export class FilmSourceError extends Error {
+  constructor(readonly jobId: string) {
+    super('有素材读不出来。');
+    this.name = 'FilmSourceError';
+  }
+}
+/** 读一份素材。读不出来就记下是哪一份；数据锁上了之类的，照原样抛。 */
+export async function readFilmSource<T>(jobId: string, read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch (error) {
+    if (error instanceof LocalMediaError && error.code !== 'corrupt') throw error;
+    throw new FilmSourceError(jobId);
+  }
+}
 
 /** 导出前要看的素材情况。 */
 export interface FilmExportSources {

@@ -7,6 +7,7 @@ import {
   type GainPoint
 } from '@aiao-media/domain/film';
 import { signal } from '@angular/core';
+import { readFilmSource } from './film-export-issues';
 import { FILM_CHANNELS, FILM_FRAME_SAMPLES, FILM_SAMPLE_RATE } from './film-format';
 
 /** 读取本机声音要用到的存储，`LocalMediaStore` 就是。 */
@@ -119,9 +120,11 @@ export class FilmSoundTrack {
     return samples;
   }
 
-  private async read(context: BaseAudioContext, jobId: string): Promise<AudioBuffer> {
-    const blob = await this.port.assetBlob('audio', jobId);
-    return context.decodeAudioData(await blob.arrayBuffer());
+  private read(context: BaseAudioContext, jobId: string): Promise<AudioBuffer> {
+    return readFilmSource(jobId, async () => {
+      const blob = await this.port.assetBlob('audio', jobId);
+      return context.decodeAudioData(await blob.arrayBuffer());
+    });
   }
 }
 

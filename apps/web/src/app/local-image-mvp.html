@@ -182,7 +182,13 @@
     </details>
   </div>
 </header>
-@if (switchNotice()) {
+@if (heldNotice()) {
+  <!-- 换了账号时主区收着，所以放在外面：在哪一页都看得到原因，也能取消 -->
+  <div class="notice">
+    <p role="alert">{{ heldNotice() }}</p>
+    <button class="secondary sm" (click)="film()?.cancelExport()" type="button">取消导出</button>
+  </div>
+} @else if (switchNotice()) {
   <p class="notice" role="status">正在切换本机工作区…</p>
 } @else if (identityBlocked() && storageMessage()) {
   <!-- 主区这时藏着，里面的说明看不到 -->
@@ -730,6 +736,7 @@
         [signInState]="signInState()"
         [store]="mediaStore()"
         (creditsChanged)="refreshCredits()"
+        (exportEnded)="filmEnded($event)"
         (openLibrary)="navigate('library', $event)"
         (openMusic)="navigate('music', $event)"
         (openStudio)="navigate('studio', $event)"
@@ -1022,14 +1029,14 @@
               <div class="card-photo">
                 @if (media.kind === 'audio' && preview) {
                   <audio
-                    [attr.aria-label]="'播放音频：' + mediaTitle(media)"
+                    [attr.aria-label]="'播放音频：' + mediaName(media)"
                     [src]="preview"
                     controls
                     preload="metadata"
                   ></audio>
                 } @else if ((media.kind === 'video' || media.kind === 'film') && preview) {
                   <video
-                    [attr.aria-label]="'播放视频：' + mediaTitle(media)"
+                    [attr.aria-label]="'播放视频：' + mediaName(media)"
                     [src]="preview"
                     controls
                     preload="metadata"
@@ -1064,14 +1071,20 @@
               </div>
               <div class="work-actions">
                 @if (media.kind !== 'transcript' && !preview && media.status === 'saved') {
-                  <button [disabled]="mediaPreviewLoading(media)" (click)="previewMedia(media)">
+                  <button
+                    [attr.aria-label]="(mediaPreviewLoading(media) ? '读取中：' : '播放预览：') + mediaName(media)"
+                    [disabled]="mediaPreviewLoading(media)"
+                    (click)="previewMedia(media)"
+                  >
                     {{ mediaPreviewLoading(media) ? '读取中…' : '播放预览' }}
                   </button>
                 }
                 @if (media.status === 'saved') {
-                  <button (click)="downloadMedia(media)">↓ 下载</button>
+                  <button [attr.aria-label]="'下载：' + mediaName(media)" (click)="downloadMedia(media)">↓ 下载</button>
                 }
-                <button class="danger" (click)="deleteMedia(media)">删除本机</button>
+                <button class="danger" [attr.aria-label]="'删除本机：' + mediaName(media)" (click)="deleteMedia(media)">
+                  删除本机
+                </button>
               </div>
             </article>
           }

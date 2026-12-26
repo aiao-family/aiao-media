@@ -5,6 +5,7 @@ import { Subject } from 'rxjs';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ImageSyncSelection } from '../local-data/image-sync-selection';
 import type { LocalWorkSummary } from '../local-data/index';
+import { FilmExportRunning } from './film/film-export-running';
 import { LocalImageMvp } from './local-image-mvp';
 import { MediaGeneration } from './media-generation/media-generation';
 import { PromptInput } from './prompts/prompt-input';
@@ -231,6 +232,37 @@ describe('图文成片页面', () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
     expect(await inner.readyToLeave()).toBe(false);
     expect(confirm.mock.calls).toEqual([[expect.stringContaining('正在导出的成片')]]);
+    r.session.close();
+  });
+
+  it('导出途中要换副本：在哪一页都说明在等什么，换了账号主区收着时也能取消', async () => {
+    const r = await filmRig();
+    r.component.navigate('film');
+    await r.settle();
+    const film = r.component.film()!;
+    vi.spyOn(film, 'exporting').mockReturnValue(true);
+    const cancel = vi.spyOn(film, 'cancelExport').mockImplementation(() => undefined);
+    const inner = r.component as unknown as { followWorkspace(id: string): Promise<void> };
+    vi.spyOn(inner, 'followWorkspace').mockRejectedValue(new FilmExportRunning());
+    r.component.onWorkspaceChanged(new StorageEvent('storage', { key: 'aiao-local-profile-v1', newValue: 'other' }));
+    const alert = () => r.element.querySelector('[role=alert]');
+    for (const view of ['film', 'library', 'discover', 'providers'] as const) {
+      r.component.navigate(view);
+      await r.settle();
+      expect(alert()!.textContent).toContain('正在导出视频，先不换本机工作区');
+    }
+    r.component.identityBlocked.set(true);
+    await r.settle();
+    expect(r.element.querySelector('main')!.hidden).toBe(true);
+    expect(alert()!.closest('main')).toBeNull();
+    alert()!.parentElement!.querySelector('button')!.click();
+    expect(cancel).toHaveBeenCalledOnce();
+    // 别的窗口又换了回来，就不用等了
+    r.component.onWorkspaceChanged(
+      new StorageEvent('storage', { key: 'aiao-local-profile-v1', newValue: r.component.currentProfileId() })
+    );
+    await r.settle();
+    expect(alert()).toBeNull();
     r.session.close();
   });
 

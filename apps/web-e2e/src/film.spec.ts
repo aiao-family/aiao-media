@@ -624,7 +624,7 @@ test('导出途中取消或关页：不出现不完整的作品，不留文件�
   };
   await start();
   await page.getByRole('button', { name: '取消导出' }).click();
-  await expect(page.getByText('已取消导出，没有留下文件。')).toBeVisible();
+  await expect(page.getByText('已取消导出「很长的一条」，没有留下文件。')).toBeVisible();
   await expect(page.getByRole('button', { name: '导出视频' })).toBeFocused();
   expect(await filmFiles(page)).toEqual([]);
 

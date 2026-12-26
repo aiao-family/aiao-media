@@ -37,12 +37,19 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { concatMap, EMPTY, Subscription } from 'rxjs';
+import { filmExportLock } from '../local-data/film-export-lock';
 import type { ImageDeleteController, ImageDeleteReview } from '../local-data/image-delete';
 import type { ImageSyncController } from '../local-data/image-sync';
 import type { ImageSyncSelection } from '../local-data/image-sync-selection';
 import { ImageTransferError } from '../local-data/image-transfer-error';
 import type { ImageQueueFileProgress, ImageQueueSummary, ImageUploadQueue } from '../local-data/image-upload-queue';
-import type { LocalMediaStore, LocalMediaWorkSummary, LocalWorkSummary, StudioPromptState } from '../local-data/index';
+import type {
+  LocalFilmSummary,
+  LocalMediaStore,
+  LocalMediaWorkSummary,
+  LocalWorkSummary,
+  StudioPromptState
+} from '../local-data/index';
 import { transcriptDownload } from '../local-data/index';
 import { libraryWhere, type LocalWorkFilters } from '../local-data/library-query';
 import { applyProductProjection, collectProductSnapshot } from '../local-data/product-projection';
@@ -90,6 +97,7 @@ import {
   type DisplayPreferences
 } from './display-preferences';
 import { ElementWidthDirective } from './element-width.directive';
+import { FilmExportRunning } from './film/film-export-running';
 import { FilmPage } from './film/film-page';
 import { transitionImage } from './image-view-transition';
 import { authorInitial, columnCount, coverRatio, distribute } from './inspiration-feed';
@@ -258,11 +266,14 @@ const encodeBase64 = (bytes: Uint8Array) => {
 };
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'numeric', day: 'numeric' });
 const dateTimeFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
+/** 短片一分钟里能导出好几次，要写到秒。 */
+const exportTimeFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'medium' });
 /** Local display time; an unparsable stored value is shown verbatim instead of throwing. */
 function formatTime(value: string | undefined, format: Intl.DateTimeFormat): string {
   const time = Date.parse(value ?? '');
   return Number.isNaN(time) ? (value ?? '') : format.format(time);
 }
+const exportTime = (film: LocalFilmSummary): string => formatTime(film.createdAt, exportTimeFormat);
 function formatBytes(bytes: number): string {
   return bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
@@ -348,6 +359,10 @@ class PageInBackground extends CopyCheckFailure {
     super('回到这个页面以后，会接着核对旧平台账号的本机副本。');
   }
 }
+
+/** 导出成片时要换副本，来自哪里：核对账号、自己选的、别的窗口换的。 */
+type HeldSwitch = 'identity' | 'copy' | 'window';
+const heldSwitchMessage = '正在导出视频，先不换本机工作区。导出结束或取消以后，会自动换过去。';
 
 @Component({
   selector: 'app-root',
@@ -456,6 +471,8 @@ export class LocalImageMvp implements OnInit, OnDestroy {
   private creditVersion = 0;
   private modelVersion = 0;
   private readonly backupWorkspaceHistory = signal<BackupWorkspace[]>([]);
+  /** 被正在导出的成片拦下的换副本，导出结束以后照着补上。同一个来源只留最后一次。 */
+  private readonly heldSwitches = signal<ReadonlyMap<HeldSwitch, () => Promise<unknown>>>(new Map());
   private profileId = '';
   private epoch = 0;
   private disposed = false;
@@ -512,6 +529,7 @@ export class LocalImageMvp implements OnInit, OnDestroy {
   /** 确定要换成另一份副本，页面先收起来。 */
   readonly workspaceSwitching = signal(false);
   readonly identityBlocked = signal(false);
+  readonly heldNotice = computed(() => (this.heldSwitches().size ? heldSwitchMessage : ''));
   /** 主区收着的时候说明在做什么。打开着的是别人的副本时，核对还没开始主区就收起来了。 */
   readonly switchNotice = computed(
     () => this.workspaceSwitching() || (this.identityBlocked() && (this.workspaceChecking() || !this.storageMessage()))
@@ -1047,6 +1065,7 @@ export class LocalImageMvp implements OnInit, OnDestroy {
     if (next !== this.view()) this.releaseLibraryPreviews();
     this.view.set(next);
     this.closeViewer();
+    if (next === 'library') void this.refreshMediaLibrary();
     if (next === 'providers') this.settingsTab.set(hashTab(location.hash));
   }
   @HostListener('document:keydown.escape', ['$event']) onEscape(event?: Event) {
@@ -1235,7 +1254,7 @@ export class LocalImageMvp implements OnInit, OnDestroy {
       if (adoption === 'moved' && syncing)
         message += '原来在同步的那份已经暂停，内容还在，可以在「本机副本」里切换回去。';
     } catch (error) {
-      if (error instanceof MediaAccessRefused) message = error.message;
+      if (error instanceof MediaAccessRefused || error instanceof FilmExportRunning) message = error.message;
     }
     this.adoptingWorkspace.set(false);
     this.authMessage.set(message);
@@ -1967,8 +1986,7 @@ export class LocalImageMvp implements OnInit, OnDestroy {
         this.dataMessage.set('已取消导入，当前工作区未更改。');
         return;
       }
-      await navigator.locks.request(`aiao-local-generation-${this.profileId}`, { ifAvailable: true }, async lock => {
-        if (!lock) throw new Error('另一标签页正在生成，请稍后导入。');
+      await this.undisturbed('导入', async () => {
         await navigator.locks.request('aiao-local-profile-v1', async () => {
           if (localStorage.getItem('aiao-local-profile-v1') !== this.profileId)
             throw new Error('工作区已变化，请刷新后重试。');
@@ -2057,8 +2075,7 @@ export class LocalImageMvp implements OnInit, OnDestroy {
       if (!(await this.confirm(`切换到「${workspace.label}」？当前草稿和作品会保留，两边内容不会合并。`))) return;
       this.dataBusy.set(true);
       this.dataMessage.set('正在打开所选本机工作区…');
-      await navigator.locks.request(`aiao-local-generation-${this.profileId}`, { ifAvailable: true }, lock => {
-        if (!lock) throw new Error('另一标签页正在生成，请稍后切换。');
+      await this.undisturbed('切换', () => {
         return navigator.locks.request(`aiao-local-generation-${id}`, { ifAvailable: true }, targetLock => {
           if (!targetLock) throw new Error('目标工作区正在生成，请稍后切换。');
           return this.switchBackupWorkspace(workspace, identity);
@@ -2097,10 +2114,12 @@ export class LocalImageMvp implements OnInit, OnDestroy {
       this.syncPaused.set(true);
       return;
     }
-    if (event.key !== 'aiao-local-profile-v1' || event.newValue === this.profileId) return;
-    void this.followWorkspace(event.newValue).catch(() =>
-      this.storageMessage.set('工作区已变化；当前输入尚未保存，请处理后刷新。')
-    );
+    if (event.key !== 'aiao-local-profile-v1') return;
+    if (event.newValue === this.profileId) this.release('window');
+    else
+      void this.followWorkspace(event.newValue).catch(error =>
+        this.notFollowed(error, '工作区已变化；当前输入尚未保存，请处理后刷新。')
+      );
   }
   async enableSync() {
     const product = this.product,
@@ -2534,13 +2553,14 @@ export class LocalImageMvp implements OnInit, OnDestroy {
     await this.product?.resolveConflict(id, choice);
   }
   async selectWorkspace(id: string) {
-    if (this.settingsBusy()) return;
-    try {
-      await this.workspaceSession?.selectLocal(id);
-      await this.attachment;
-    } catch (error) {
-      this.storageMessage.set(error instanceof Error ? error.message : '工作区切换未完成。');
-    }
+    if (!this.settingsBusy()) await this.openCopy(id);
+  }
+  /** 成片导出结束了，不管做没做成。人在别的页面时说一声，再补上途中被拦下的换副本。 */
+  async filmEnded(message: string): Promise<void> {
+    // 主区收着时登录的是别人，不能让他看到成片的名字
+    if (this.view() !== 'film' && !this.identityBlocked()) this.notify(message);
+    if (this.view() === 'library') void this.refreshMediaLibrary();
+    await this.resumeSwitches();
   }
   openFeedback() {
     this.detail.set(null);
@@ -2571,10 +2591,21 @@ export class LocalImageMvp implements OnInit, OnDestroy {
     if (work.kind === 'film') return work.title;
     return work.kind === 'transcript' ? '语音转写' : work.prompt;
   }
+  /** 按钮和播放器的名称。同一个工程导出几次标题都一样，要带上时间。 */
+  mediaName(work: LocalMediaWorkSummary): string {
+    const title = this.mediaTitle(work);
+    return work.kind === 'film' ? `${title}，${exportTime(work)} 导出` : title;
+  }
   mediaMeta(work: LocalMediaWorkSummary): string {
     if (work.kind === 'transcript') return `${work.characters} 字 · ${work.language}`;
     if (work.kind === 'film')
-      return `${formatDuration(work.durationMs)} · ${work.width}×${work.height} · ${formatBytes(work.bytes)} · MP4`;
+      return [
+        formatDuration(work.durationMs),
+        `${work.width}×${work.height}`,
+        formatBytes(work.bytes),
+        'MP4',
+        `${exportTime(work)} 导出`
+      ].join(' · ');
     return `${formatBytes(work.bytes)} · ${work.kind === 'audio' ? 'WAV' : 'MP4'}`;
   }
   async previewMedia(work: LocalMediaWorkSummary): Promise<void> {
@@ -2636,7 +2667,7 @@ export class LocalImageMvp implements OnInit, OnDestroy {
     const store = this.store;
     const question =
       work.kind === 'film' ?
-        `删除本机成片「${work.title}」？工程和里面的图片、声音都保留，下载过的文件不受影响。`
+        `删除本机 ${exportTime(work)} 导出的成片「${work.title}」？工程和里面的图片、声音都保留，下载过的文件不受影响。`
       : `删除本机${work.kind === 'transcript' ? ' Transcript' : '媒体'}「${work.jobId}」？下载过的文件不受影响。`;
     if (!store || !(await this.confirm(question))) return;
     const key = mediaWorkKey(work);
@@ -2649,8 +2680,10 @@ export class LocalImageMvp implements OnInit, OnDestroy {
     });
     try {
       if (work.kind === 'transcript') await store.deleteTranscript(work.jobId);
-      else if (work.kind === 'film') await store.deleteFilm(work.id);
-      else if (work.kind === 'audio' || work.kind === 'video') await store.deleteAsset(work.kind, work.jobId);
+      else if (work.kind === 'film') {
+        await store.deleteFilm(work.id);
+        this.film()?.forgetFilm(work.id);
+      } else if (work.kind === 'audio' || work.kind === 'video') await store.deleteAsset(work.kind, work.jobId);
       await this.refreshMediaLibrary(store, this.epoch);
     } catch (error) {
       this.mediaLibraryError.set(error instanceof Error ? error.message : '媒体删除失败，本机文件保留。');
@@ -3294,7 +3327,11 @@ export class LocalImageMvp implements OnInit, OnDestroy {
           navigator.locks.request('aiao-local-profile-v1', async () => {
             await this.assertRoot();
             return operation();
-          })
+          }),
+        // 先看能不能离开，再记下换到哪一份：记了又不换，下次打开就是另一份
+        beforeSelect: id => {
+          if (id !== this.profileId) this.film()?.requireIdle();
+        }
       });
       this.registryState = await this.registry.read();
       const selected = this.registryState.profiles.find(profile => profile.id === this.registryState?.selectedId);
@@ -3398,7 +3435,9 @@ export class LocalImageMvp implements OnInit, OnDestroy {
         metadata.watch(rootId).subscribe({
           next: payload => {
             if (!payload || this.disposed) return;
-            void this.refreshRegistry().catch(() => this.storageMessage.set('本机工作区目录读取失败，当前副本保留。'));
+            void this.refreshRegistry().catch(error =>
+              this.notFollowed(error, '本机工作区目录读取失败，当前副本保留。')
+            );
           },
           error: () => this.storageMessage.set('本机工作区目录读取失败，当前副本保留。')
         })
@@ -3554,6 +3593,8 @@ export class LocalImageMvp implements OnInit, OnDestroy {
   }
   /** 要换成另一份副本：收起页面，把刚写的存回现在这份。存不进去就抛错，留在现在这份。 */
   private async leaveWorkspace(): Promise<void> {
+    // 正在导出就不换，页面也不用收起来
+    this.film()?.requireIdle();
     this.promptInput()?.finishTyping();
     // 查看器在主区外面，不关掉还能从里面改输入
     this.closeViewer();
@@ -3624,6 +3665,7 @@ export class LocalImageMvp implements OnInit, OnDestroy {
       await this.workspaceSession?.follow();
       await this.attachment;
     }
+    if (state.selectedId === this.profileId) this.release('window');
   }
   private async followWorkspace(id: string | null): Promise<void> {
     if (!id || this.disposed) return;
@@ -3633,7 +3675,58 @@ export class LocalImageMvp implements OnInit, OnDestroy {
       return;
     }
     await this.checkpoint();
+    await this.film()?.leave();
     location.reload();
+  }
+  private async openCopy(id: string): Promise<void> {
+    this.release('copy');
+    try {
+      await this.workspaceSession?.selectLocal(id);
+      await this.attachment;
+      if (this.authMessage() === heldSwitchMessage) this.authMessage.set('');
+    } catch (error) {
+      // 账号窗口盖着页面，窗口里也要说
+      if (this.hold('copy', error, () => this.openCopy(id))) this.authMessage.set(heldSwitchMessage);
+      else this.storageMessage.set(error instanceof Error ? error.message : '工作区切换未完成。');
+    }
+  }
+  /** 别的窗口换了副本，这里没跟上。在导出就等它结束再跟，别的情况说明原因。 */
+  private notFollowed(error: unknown, message: string): void {
+    const again = () =>
+      this.followWorkspace(localStorage.getItem('aiao-local-profile-v1')).catch(failure =>
+        this.notFollowed(failure, message)
+      );
+    if (!this.hold('window', error, again)) this.storageMessage.set(message);
+  }
+  /** 换副本是被正在导出的成片拦下的，就记下来等导出结束，返回 true。别的原因不管。 */
+  private hold(from: HeldSwitch, error: unknown, again: () => Promise<unknown>): boolean {
+    if (!(error instanceof FilmExportRunning)) return false;
+    this.heldSwitches.update(held => new Map(held).set(from, again));
+    // 走到这里时导出可能刚好结束，不会再有人来叫
+    if (!this.film()?.exporting()) void this.resumeSwitches();
+    return true;
+  }
+  /** 已经换好，或者不用换了。 */
+  private release(from: HeldSwitch): void {
+    if (!this.heldSwitches().has(from)) return;
+    this.heldSwitches.update(held => new Map([...held].filter(([key]) => key !== from)));
+  }
+  private async resumeSwitches(): Promise<void> {
+    const held = [...this.heldSwitches().values()];
+    this.heldSwitches.set(new Map());
+    for (const again of held) await again();
+  }
+  /** 占住生图和导出成片再换工作区：换了会刷新打开着这一份的窗口，那里正在做的就丢了。`action` 是要做什么。 */
+  private async undisturbed(action: string, operation: () => Promise<void>): Promise<void> {
+    this.film()?.requireIdle();
+    const hold = (lock: string, doing: string, next: () => Promise<void>): Promise<void> =>
+      navigator.locks.request(lock, { ifAvailable: true }, held => {
+        if (!held) throw new Error(`另一标签页正在${doing}，请稍后${action}。`);
+        return next();
+      });
+    await hold(`aiao-local-generation-${this.profileId}`, '生成', () =>
+      hold(filmExportLock(this.profileId), '导出成片', operation)
+    );
   }
   private finishModelOperation(): void {
     this.modelBusy.set(false);
@@ -3764,6 +3857,8 @@ export class LocalImageMvp implements OnInit, OnDestroy {
     }
     // 等别的核对、查远端的时候，账号可能已经退出或者换了
     if (!sameAccount()) return null;
+    // 答应了也换不过去，等导出结束再问
+    if (id !== this.profileId) this.film()?.requireIdle();
     const answer = await this.ask(
       copy.synced ?
         '已核对到同一远端工作区。是否保留本机副本并接入新的统一登录？同步会保持暂停，直到您手动恢复。不接入的话，旧副本仍留在这台设备上，以后可以在账号窗口里再接入；启用同步以后就不能再接入，只能导出。'
@@ -3834,6 +3929,7 @@ export class LocalImageMvp implements OnInit, OnDestroy {
       if (stale()) return adoption;
       this.identitySelection = identityKey;
       this.identitySettling.set(false);
+      this.release('identity');
       this.clearIdentityFailure();
       this.refreshProfiles();
       if ((adoption === 'declined' || adoption === 'unmatched') && !chosen && user && config && previousOrigin)
@@ -3851,8 +3947,13 @@ export class LocalImageMvp implements OnInit, OnDestroy {
       if (version === this.identityVersion) {
         this.identitySettling.set(false);
         const failure = error instanceof Error ? error : new Error('账号工作区切换未完成，本机输入保留。');
-        this.storageMessage.set(failure.message);
+        this.clearIdentityFailure();
         if (this.usesPlatformSso()) this.identityFailure.set({ error: failure, version });
+        const again = () =>
+          chosen && !this.settingsBusy() && !this.adoptingWorkspace() ?
+            this.adoptPreviousWorkspace(chosen)
+          : this.reconcileIdentity();
+        if (!this.hold('identity', failure, again)) this.storageMessage.set(failure.message);
         this.retryAccount();
       }
       if (chosen) throw error;

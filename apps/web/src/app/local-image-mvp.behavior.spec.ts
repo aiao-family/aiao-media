@@ -2954,6 +2954,24 @@ describe('backup workspace handoff', () => {
     expect(r.component.dataMessage()).toContain('工作区已变化');
   });
 
+  it('另一个标签页正在导出成片时，不导入备份，也不切换工作区：换了会让那一页刷新，导出就没了', async () => {
+    const r = rig();
+    const verified = verifiedBackup();
+    localStorage.setItem('aiao-local-previous-profile-v1', nextProfileId);
+    vi.mocked(navigator.locks.request).mockImplementation(async (name, options, callback) =>
+      (typeof options === 'function' ? options : callback!)(
+        name === `aiao-media-film-export-${profileId}` ? null : { name, mode: 'exclusive' }
+      )
+    );
+    await r.component.importBackup(backupFile().event);
+    expect(r.component.dataMessage()).toBe('另一标签页正在导出成片，请稍后导入。');
+    await r.component.restoreBackupWorkspace(nextProfileId);
+    expect(r.component.dataMessage()).toBe('另一标签页正在导出成片，请稍后切换。');
+    expect(verified.open).not.toHaveBeenCalled();
+    expect(localStorage.getItem('aiao-local-profile-v1')).toBe(profileId);
+    expect(verified.reload).not.toHaveBeenCalled();
+  });
+
   it('rejects an unreadable backup before opening a staging database', async () => {
     const r = rig();
     const open = vi.spyOn(LocalMediaStore, 'open');

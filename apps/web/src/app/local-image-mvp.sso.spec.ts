@@ -1,8 +1,10 @@
 import { createRelayTaskToken, MediaAccessRefused } from '@aiao-media/api-contracts';
+import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { webcrypto } from 'node:crypto';
+import type { EventEmitter } from 'node:events';
 import { BehaviorSubject, NEVER, Subject } from 'rxjs';
-import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi, type MockInstance } from 'vitest';
 import { LocalMediaStore } from '../local-data/index';
 import {
   WorkspaceRegistry,
@@ -10,6 +12,7 @@ import {
   type WorkspaceRegistryState
 } from '../local-data/workspace-registry';
 import { WorkspaceRegistryStore } from '../local-data/workspace-registry-store';
+import { FilmExportRunning } from './film/film-export-running';
 import * as localBackup from './local-backup';
 import { LocalImageMvp } from './local-image-mvp';
 import { ProviderFailure } from './local-provider';
@@ -2202,5 +2205,174 @@ describe('联合部署：旧平台的本机副本', () => {
       await r.component.exportPreviousWorkspace(local);
       expect(copyExport.exportCopy).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('正在导出成片时换账号、换副本', () => {
+  const profileKey = 'aiao-local-profile-v1';
+  /** 成片页的替身，正在导出。`end` 是导出结束，不管做没做成。 */
+  function exporting(r: Awaited<ReturnType<typeof open>>) {
+    let busy = true;
+    const requireIdle = () => {
+      if (busy) throw new FilmExportRunning();
+    };
+    const film = {
+      exporting: () => busy,
+      requireIdle,
+      leave: vi.fn(async () => requireIdle()),
+      checkpoint: vi.fn(async () => undefined),
+      flush: vi.fn(async () => undefined),
+      unsaved: () => false
+    };
+    Object.assign(r.component, { film: signal(film) });
+    return {
+      film,
+      end: async () => {
+        busy = false;
+        await r.component.filmEnded('「甲」已导出，存在图库里。');
+        await settle();
+      }
+    };
+  }
+  const now = (r: Awaited<ReturnType<typeof open>>) => ({
+    current: r.component.currentProfileId(),
+    selected: r.registry().selectedId,
+    hidden: r.component.identityBlocked() || r.component.workspaceSwitching(),
+    waiting: r.component.heldNotice() !== ''
+  });
+
+  it('没登录时在导出，登录的账号另有一份：先不换，目录也不改；导出结束自己换过去', async () => {
+    const r = await open({ state: signedOut, profiles: [unbound(local), unsynced(accountA, origin, second)] });
+    const { end } = exporting(r);
+    await r.publish(signedIn(accountA));
+    expect(now(r)).toEqual({ current: local, selected: local, hidden: false, waiting: true });
+    expect(r.component.heldNotice()).toMatch(/正在导出视频.*结束.*自动/);
+    expect(r.openStore).toHaveBeenCalledOnce();
+    r.component.recheckAuth();
+    await settle();
+    expect(now(r).waiting).toBe(true);
+    await end();
+    expect(now(r)).toEqual({ current: second, selected: second, hidden: false, waiting: false });
+    expect(r.component.relayAccount()).toBe(accountA);
+  });
+
+  it('换成另一个账号：不给他看上一个人的内容，说明在等导出；结束以后换到他的那一份', async () => {
+    const r = await open({
+      state: signedIn(accountA),
+      profiles: [unsynced(accountA, origin, local), unsynced(accountB, origin, second)]
+    });
+    const { end } = exporting(r);
+    const notify = vi.spyOn(r.component as never, 'notify');
+    await r.publish(signedIn(accountB));
+    expect(now(r)).toEqual({ current: local, selected: local, hidden: true, waiting: true });
+    await end();
+    expect(now(r)).toEqual({ current: second, selected: second, hidden: false, waiting: false });
+    // 成片的名字是上一个人写的
+    expect(notify).not.toHaveBeenCalledWith(expect.stringContaining('甲'));
+  });
+
+  it('导出还没结束又换回原来的账号：不用换了，也不再说要换', async () => {
+    const r = await open({
+      state: signedIn(accountA),
+      profiles: [unsynced(accountA, origin, local), unsynced(accountB, origin, second)]
+    });
+    const { end } = exporting(r);
+    await r.publish(signedIn(accountB));
+    await r.publish(signedIn(accountA));
+    expect(now(r)).toEqual({ current: local, selected: local, hidden: false, waiting: false });
+    await end();
+    expect(now(r).current).toBe(local);
+    expect(r.openStore).toHaveBeenCalledOnce();
+  });
+
+  it('自己在账号窗口里选了另一份：当场说明，结束以后换过去', async () => {
+    const r = await open({
+      state: signedIn(accountA),
+      profiles: [unsynced(accountA, origin, local), unsynced(accountA, origin, second)]
+    });
+    const { end } = exporting(r);
+    await r.component.selectWorkspace(second);
+    expect(now(r)).toEqual({ current: local, selected: local, hidden: false, waiting: true });
+    expect(r.component.authMessage()).toContain('正在导出视频');
+    await end();
+    expect(now(r)).toEqual({ current: second, selected: second, hidden: false, waiting: false });
+    expect(r.component.authMessage()).toBe('');
+  });
+
+  it('另一个窗口换了副本：说的是在等导出，不说读取失败或没有保存；结束以后跟着换', async () => {
+    const r = await open({
+      state: signedIn(accountA),
+      profiles: [unsynced(accountA, origin, local), unsynced(accountA, origin, second)]
+    });
+    const { end } = exporting(r);
+    await r.metadata.write(local, JSON.stringify({ ...r.registry(), generation: 1, selectedId: second }));
+    localStorage.setItem(profileKey, second);
+    r.component.onWorkspaceChanged(new StorageEvent('storage', { key: profileKey, newValue: second }));
+    await settle();
+    expect(now(r)).toEqual({ current: local, selected: second, hidden: false, waiting: true });
+    expect(r.component.storageMessage()).toBe('');
+    await end();
+    expect(now(r)).toEqual({ current: second, selected: second, hidden: false, waiting: false });
+  });
+
+  it('另一个窗口导入了备份：导出途中不刷新这个页面，结束以后再刷新', async () => {
+    const r = await open({ state: signedOut });
+    const { film, end } = exporting(r);
+    const other = '10000000-0000-4000-8000-000000000077';
+    // jsdom 不能刷新，用它的报错来数
+    const reload = vi.fn();
+    const { virtualConsole } = Reflect.get(globalThis, 'jsdom') as { virtualConsole: EventEmitter };
+    const listeners = virtualConsole.listeners('jsdomError') as ((error: Error) => void)[];
+    virtualConsole.removeAllListeners('jsdomError');
+    virtualConsole.on('jsdomError', reload);
+    onTestFinished(() => {
+      virtualConsole.removeAllListeners('jsdomError');
+      for (const listener of listeners) virtualConsole.on('jsdomError', listener);
+    });
+    r.metadata.rootOf = async (id?: string) => (id === other ? other : local);
+    localStorage.setItem(profileKey, other);
+    r.component.onWorkspaceChanged(new StorageEvent('storage', { key: profileKey, newValue: other }));
+    await settle();
+    expect([reload.mock.calls.length, now(r).waiting, r.component.storageMessage()]).toEqual([0, true, '']);
+    await end();
+    expect(film.checkpoint).toHaveBeenCalled();
+    expect(reload).toHaveBeenCalledOnce();
+  });
+
+  it('旧平台的副本：导出途中不问要不要接入，结束以后再问', async () => {
+    const r = await open({
+      state: signedOut,
+      profiles: [unbound(local), unsynced(accountA, previousOrigin, second)],
+      config: { ...deployment, previousDataOrigin: previousOrigin }
+    });
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const { end } = exporting(r);
+    await r.publish(signedIn(accountA));
+    expect(confirm).not.toHaveBeenCalled();
+    expect(now(r)).toEqual({ current: local, selected: local, hidden: false, waiting: true });
+    // 自己来接入也一样，窗口里说明原因
+    await r.component.adoptPreviousWorkspace(second);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(r.component.authMessage()).toContain('正在导出视频');
+    await end();
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(now(r)).toEqual({ current: second, selected: second, hidden: false, waiting: false });
+  });
+
+  it('被拦下时导出刚好结束，马上补上，不等下一次', async () => {
+    const r = await open({ state: signedOut, profiles: [unbound(local), unsynced(accountA, origin, second)] });
+    const { film } = exporting(r);
+    let busy = true;
+    film.requireIdle = () => {
+      if (!busy) return;
+      busy = false;
+      throw new FilmExportRunning();
+    };
+    film.exporting = () => busy;
+    film.leave.mockImplementation(async () => film.requireIdle());
+    await r.publish(signedIn(accountA));
+    await settle();
+    expect(now(r)).toEqual({ current: second, selected: second, hidden: false, waiting: false });
   });
 });

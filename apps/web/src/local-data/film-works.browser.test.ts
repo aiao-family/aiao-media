@@ -130,6 +130,8 @@ describe('真实本机存储里的成片', () => {
     // 停在写临时文件，和停在搬进作品目录、还没有登记
     await put(part!, complete());
     await put({ directory: works(), name: `film-${crypto.randomUUID()}.mp4` }, complete());
+    // 搬到一半浏览器被强行结束，内容还在 Chrome 的临时文件里
+    await put({ directory: works(), name: `film-${crypto.randomUUID()}.mp4.crswap` }, complete());
 
     store = await LocalMediaStore.open(profileId);
     expect(await names(part!.directory)).toEqual([]);

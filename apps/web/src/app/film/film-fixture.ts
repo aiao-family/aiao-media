@@ -5,7 +5,7 @@ import type {
   TextToSpeechCapability
 } from '@aiao-media/api-contracts';
 import { AUDIO_DURATION_MAX_MS, AUDIO_TEXT_MAX_LENGTH, AUDIO_WAV_MAX_BYTES } from '@aiao-media/api-contracts';
-import { FILM_FPS, filmFrameSize, type FilmProject } from '@aiao-media/domain/film';
+import { FILM_FPS, filmFrameSize, missingFilmSources, type FilmProject } from '@aiao-media/domain/film';
 import { BehaviorSubject, map } from 'rxjs';
 import { vi } from 'vitest';
 import type {
@@ -283,12 +283,28 @@ export function fakeStore(images: number) {
       if (!works.value.some(work => work.jobId === jobId)) throw new LocalMediaError('corrupt', '没有这张图片');
       return { blob: new Blob([jobId]) };
     }),
+    missingFilmSources: vi.fn(async (project: FilmProject) =>
+      missingFilmSources(project, {
+        images: new Set(works.value.map(work => work.jobId)),
+        audio: new Set(audio.value.map(asset => asset.jobId))
+      })
+    ),
     saveFilm: vi.fn(async (film: NewFilm, write: (part: FilmPart) => Promise<void>, signal?: AbortSignal) => {
       await write({ directory: 'parts', name: `film-${film.id}.mp4` });
       signal?.throwIfAborted();
       const { id, title, frame, frameCount } = film;
       const durationMs = Math.round((frameCount * 1000) / FILM_FPS);
-      films.push({ kind: 'film', id, title, ...filmFrameSize(frame), durationMs, bytes: 10, status: 'saved' });
+      const createdAt = new Date().toISOString();
+      films.push({
+        kind: 'film',
+        id,
+        title,
+        ...filmFrameSize(frame),
+        durationMs,
+        bytes: 10,
+        createdAt,
+        status: 'saved'
+      });
       return films[films.length - 1];
     }),
     filmBlob: vi.fn(async (id: string) => new Blob([id], { type: 'video/mp4' }))

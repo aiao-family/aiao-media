@@ -1,6 +1,6 @@
 import { createFilmProject, createFilmShot } from '@aiao-media/domain/film';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { FilmGapError, FilmSpaceError, runFilmEncoding, type FilmExportReply } from './film-encoding';
+import { FilmSpaceError, FilmStalledError, runFilmEncoding, type FilmExportReply } from './film-encoding';
 import { uuid } from './film-fixture';
 
 /** 导出线程的替身：记下收到的消息，由用例决定怎么回。 */
@@ -63,13 +63,26 @@ describe('后台线程里的导出', () => {
     expect(run.worker.terminate).toHaveBeenCalledOnce();
   });
 
-  it('编码器 10 秒没有反应就算不能导出，收掉线程', async () => {
+  it('试编码 10 秒没有反应就停下，收掉线程；不说成浏览器不能编码', async () => {
     const run = start();
+    run.reply({ type: 'ready' });
     await vi.advanceTimersByTimeAsync(10_000);
-    const problem = await run.outcome;
-    expect(problem).toBeInstanceOf(FilmGapError);
-    expect((problem as FilmGapError).gaps).toEqual(['trial']);
+    expect(await run.outcome).toBeInstanceOf(FilmStalledError);
     expect(run.worker.terminate).toHaveBeenCalledOnce();
+  });
+
+  it('导出程序下载得慢，不算进试编码的时间；一分钟还没好才报加载的问题', async () => {
+    const slow = start();
+    await vi.advanceTimersByTimeAsync(40_000);
+    slow.reply({ type: 'ready' });
+    await vi.advanceTimersByTimeAsync(9000);
+    slow.reply({ type: 'checked', gaps: [] });
+    slow.reply({ type: 'done' });
+    expect(await slow.outcome).toBe('done');
+    const stuck = start();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(await stuck.outcome).toMatchObject({ message: expect.stringContaining('没有加载好') });
+    expect(stuck.worker.terminate).toHaveBeenCalledOnce();
   });
 
   it('取消时等线程放开文件才结束', async () => {
