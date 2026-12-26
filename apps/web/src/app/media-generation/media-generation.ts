@@ -55,8 +55,6 @@ interface Problem {
 }
 /** 上传的音频平台只留这么久，和 `apps/api/src/media-input-api.ts` 一致。 */
 const inputLifetime = 10 * 60 * 1000;
-const submitPaused = '正在核对本机工作区，请稍后再提交；本次未扣积分。';
-const uploadPaused = '正在核对本机工作区，请稍后再选择音频。';
 const operationLabels: Record<MediaOperation, string> = {
   'text-to-speech': 'TTS 配音',
   'speech-to-text': 'ASR 转写',
@@ -145,6 +143,8 @@ export class MediaGeneration implements OnDestroy {
   readonly authReady = input(false);
   /** 正在核对该用哪一份副本：可以接着写，先不能提交，不然任务会留在换走的那份里。 */
   readonly paused = input(false);
+  /** 要用户先换本机工作区才能提交时的说明；只是在核对时是空的。 */
+  readonly switchReason = input('');
   /** 已经核对完的账号。联合部署要有它才能继续任务，两种部署都要有它才能记录核查。 */
   readonly relayAccount = input<string | null>(null);
   /** 现在怎么登录、登录到哪一步，不能记录核查时用它说明原因。 */
@@ -409,7 +409,7 @@ export class MediaGeneration implements OnDestroy {
     input.value = '';
     if (!file || this.inputBusy()) return;
     if (this.paused()) {
-      this.fail(uploadPaused, 'speech-to-text');
+      this.fail(this.uploadPaused(), 'speech-to-text');
       return;
     }
     this.inputBusy.set(true);
@@ -425,7 +425,7 @@ export class MediaGeneration implements OnDestroy {
       if (durationMs > capability.input.maxDurationMs)
         throw new Error(`音频超过 ${capability.input.maxDurationMs / 1000} 秒限制，请剪短后重新上传。`);
       const access = await this.client().authorization();
-      if (this.paused()) throw new Error(uploadPaused);
+      if (this.paused()) throw new Error(this.uploadPaused());
       const response = await fetch(apiEndpoint('/api/media/inputs'), {
         method: 'POST',
         cache: 'no-store',
@@ -472,7 +472,7 @@ export class MediaGeneration implements OnDestroy {
     )
       return;
     if (this.paused()) {
-      this.fail(submitPaused);
+      this.fail(this.submitPaused());
       return;
     }
     if (!this.canSubmit() || this.submissionInFlight) return;
@@ -498,7 +498,7 @@ export class MediaGeneration implements OnDestroy {
       if (balance.account.available < capability.credits)
         throw new Error(`可用积分不足，本次需要 ${capability.credits} 积分。`);
       signal.throwIfAborted();
-      if (this.paused()) throw new Error(submitPaused);
+      if (this.paused()) throw new Error(this.submitPaused());
       const submission = await store.createMediaSubmission(request);
       submitted = submission.idempotencyKey;
       this.submitted.set(submitted);
@@ -580,6 +580,16 @@ export class MediaGeneration implements OnDestroy {
   transcriptDownload(): Blob | null {
     const result = this.result();
     return isTranscriptResult(result) ? transcriptDownload(result) : null;
+  }
+
+  /** 现在不能提交的原因。 */
+  private submitPaused(): string {
+    return `${this.switchReason() || '正在核对本机工作区，请稍后再提交；'}本次未扣积分。`;
+  }
+
+  /** 现在不能上传音频的原因。 */
+  private uploadPaused(): string {
+    return this.switchReason() || '正在核对本机工作区，请稍后再选择音频。';
   }
 
   private fail(text: string, about: MediaTask | MediaOperation = this.operation()): void {

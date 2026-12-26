@@ -263,7 +263,10 @@ describe('图文成片页面', () => {
     expect(alert()!.closest('main')).toBeNull();
     alert()!.parentElement!.querySelector('button')!.click();
     expect(cancel).toHaveBeenCalledOnce();
-    // 别的窗口又换了回来，就不用等了
+    // 别的窗口又换了回来，账号也核对完了（没有登录），就不用等了
+    const selectedId = r.component.currentProfileId();
+    const registry = { read: async () => ({ version: 1, generation: 1, selectedId, profiles: [] }) };
+    Object.assign(r.component, { identitySelection: 'signed-out::', registry });
     r.component.onWorkspaceChanged(
       new StorageEvent('storage', { key: 'aiao-local-profile-v1', newValue: r.component.currentProfileId() })
     );
@@ -343,6 +346,59 @@ describe('图文成片页面', () => {
     expect(await state()).toEqual([true, true, true]);
     exporting.set(false);
     expect(await state()).toEqual([false, false, false]);
+    r.session.close();
+  });
+
+  it('等着换副本时，生图、配音和音乐页都说先点「现在换过去」，不说正在核对', async () => {
+    const r = await filmRig();
+    r.component.navigate('film');
+    await r.settle();
+    r.component.authStatus.set('signed-in');
+    r.component.targetKind.set('platform');
+    const inner = r.component as unknown as { followWorkspace(id: string): Promise<void> };
+    vi.spyOn(inner, 'followWorkspace').mockRejectedValue(new FilmExportRunning());
+    r.component.onWorkspaceChanged(new StorageEvent('storage', { key: 'aiao-local-profile-v1', newValue: 'other' }));
+    const reason = '请先点页面最上面的「现在换过去」';
+    await r.settle();
+    expect(r.component.film()!.switchReason()).toContain(reason);
+    for (const view of ['studio', 'music'] as const) {
+      r.component.navigate(view);
+      await r.settle();
+      await r.settle();
+      const main = r.element.querySelector('main')!.textContent!;
+      expect([view, main.includes(reason), main.includes('正在核对')]).toEqual([view, true, false]);
+    }
+    r.session.close();
+  });
+
+  it('主区因为登录的是别人收着时，账号窗口里也不给看上一个人的同步冲突和说明', async () => {
+    const r = await filmRig();
+    vi.spyOn(r.component.adminApi, 'credits').mockRejectedValue(new Error('没有网络'));
+    r.component.authUser.set({ id: 'fixture-account', email: null });
+    const draft = (text: string) => ({ kind: 'draft', deleted: false, text });
+    vi.spyOn(r.component, 'conflictPreview').mockImplementation(
+      record => (record as unknown as { text: string } | null)?.text ?? ''
+    );
+    r.component.sync.update(
+      state =>
+        ({
+          ...state,
+          status: 'conflict',
+          message: '「甲写的」存在冲突',
+          confirmation: { existing: false, newCopy: false, counts: { drafts: 7, providers: 0, works: 0 } } as never,
+          conflicts: [
+            { id: 'one', reason: '两边都改过', local: draft('甲写的草稿'), latestRemote: draft('甲的另一版') }
+          ]
+        }) as never
+    );
+    r.component.authOpen.set(true);
+    const seen = async () => {
+      const text = await r.settle();
+      return ['甲写的草稿', '甲的另一版', '「甲写的」存在冲突', '草稿 7 份'].map(part => text.includes(part));
+    };
+    expect(await seen()).toEqual([true, true, true, true]);
+    r.component.identityBlocked.set(true);
+    expect(await seen()).toEqual([false, false, false, false]);
     r.session.close();
   });
 

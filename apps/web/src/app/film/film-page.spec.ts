@@ -1040,6 +1040,27 @@ describe('成片工程页面', () => {
         expect(a.button('生成配音（1 段，共 2 积分）')).toBeTruthy();
       });
 
+      it('别的镜头用上了以前的配音，点的这一段别处还在做：不说已经用上', async () => {
+        const platform = fakePlatform();
+        const release = hold(platform, '乙');
+        const source = fakeStore(2);
+        source.saved.set(uuid(9), { project: { ...film(9, '甲', '乙'), speaker }, revision: 1 });
+        source.saved.set(uuid(8), { project: { ...film(8, '子', '甲', '乙'), speaker }, revision: 1 });
+        const a = await rig(source, true);
+        const b = await rig(source, true);
+        await a.press('打开 甲');
+        await b.press('打开 子');
+        await b.press('生成配音（3 段，共 6 积分）');
+        await a.press('只配这一段，第 2 个镜头');
+        expect(a.shots()[0].textContent).toContain('已有配音');
+        expect(a.element.textContent).toContain('别处已经提交过这些配音，这次没有再提交，也没有扣积分。');
+        release();
+        await b.settle();
+        await a.settle();
+        expect(platform.submitted()).toEqual(['子', '甲', '乙']);
+        expect(a.shots()[1].textContent).toContain('已有配音');
+      });
+
       it('那边正在生成同样的配音：这边再点生成，说清没有再提交，做完两边都有', async () => {
         const platform = fakePlatform();
         const release = hold(platform, '甲');
@@ -1237,6 +1258,46 @@ describe('成片工程页面', () => {
         expect(platform.submitted()).toEqual(['甲']);
         expect(a.element.textContent).toContain('有 2 段的文案已经改过或删掉，没有生成，也没有扣积分。');
         expect(a.button('生成配音（2 段，共 4 积分）')).toBeTruthy();
+      });
+
+      describe('最后一段还在生成，另一边改了内容，这边重新打开', () => {
+        /** 「甲」做好了，「乙」已经提交、还没有结果。 */
+        async function reopened(change: Partial<FilmProject>) {
+          const platform = fakePlatform();
+          const release = hold(platform, '乙');
+          const source = fakeStore(2);
+          const project = { ...film(9, '甲', '乙'), speaker: firstSpeaker };
+          source.saved.set(uuid(9), { project, revision: 1 });
+          const page = await rig(source, true);
+          await page.press('打开 甲');
+          await page.press('生成配音（2 段，共 4 积分）');
+          expect(platform.submitted()).toEqual(['甲', '乙']);
+          await page.save();
+          const latest = source.saved.get(uuid(9))!;
+          source.saved.set(uuid(9), { project: { ...latest.project, ...change }, revision: latest.revision + 1 });
+          await page.press('返回全部成片');
+          await page.press(`打开 ${source.saved.get(uuid(9))!.project.shots[0].text}`);
+          return { platform, page, release };
+        }
+        const speaker = { ...firstSpeaker, voiceId: 'onyx' };
+
+        it('声音和文案都改了：两段都扣过积分，不说没有扣', async () => {
+          const { platform, page, release } = await reopened({ speaker, shots: film(9, '新甲', '新乙').shots });
+          release();
+          await page.settle();
+          expect([...platform.confirmed].sort()).toEqual(['乙', '甲']);
+          expect(page.element.textContent).not.toContain('没有扣积分');
+        });
+
+        it('只改了声音，这时先停下：提交过的那一段不算没有扣积分', async () => {
+          const { platform, page, release } = await reopened({ speaker });
+          await page.press('先停下');
+          expect(page.element.textContent).toContain('已停下。提交过的以后可以接着取回，不会重复扣积分。');
+          expect(page.element.textContent).not.toContain('没有扣积分');
+          release();
+          await page.settle();
+          expect(platform.submitted()).toEqual(['甲', '乙']);
+        });
       });
 
       it('正在生成的那一段改了文案：已经扣过积分，不说没有生成', async () => {
@@ -1462,6 +1523,65 @@ describe('成片工程页面', () => {
       read();
       await page.settle();
       expect(page.shots()[0].textContent).toContain('已经核对过');
+    });
+
+    describe('导出时拦下了换副本，等用户点「现在换过去」', () => {
+      const reason = '请先点页面最上面的「现在换过去」，才能提交新的生成任务。';
+      const wait = async (page: Awaited<ReturnType<typeof rig>>, waiting: boolean) => {
+        page.fixture.componentRef.setInput('paused', waiting);
+        page.fixture.componentRef.setInput('switchReason', waiting ? reason : '');
+        await page.settle();
+      };
+
+      it('正在生成的停在这一段，说的是先换过去，不说正在核对；打开别的工程就不再提', async () => {
+        const platform = fakePlatform();
+        const release = hold(platform, '甲');
+        const source = fakeStore(2);
+        source.saved.set(uuid(9), { project: film(9, '甲', '乙'), revision: 1 });
+        source.saved.set(uuid(8), { project: film(8, '子'), revision: 1 });
+        const page = await rig(source, true);
+        await page.press('打开 甲');
+        await page.press('生成配音（2 段，共 4 积分）');
+        await wait(page, true);
+        release();
+        await page.settle();
+        expect(platform.submitted()).toEqual(['甲']);
+        expect(status(page)).toBe(reason);
+        const alert = () => page.element.querySelector('app-film-voice-panel [role=alert]')?.textContent?.trim();
+        expect(alert()).toBe(`${reason}还有 1 段没有生成，也没有扣积分。`);
+        expect(page.element.textContent).not.toContain('正在核对');
+        await page.press('返回全部成片');
+        await page.press('打开 子');
+        expect([alert(), status(page)]).toEqual([undefined, reason]);
+      });
+
+      it('打开工程照样用上本机已有的配音，但不去平台取没取完的；换过去或者不用换了再接着取', async () => {
+        const platform = fakePlatform();
+        const source = fakeStore(2);
+        source.saved.set(uuid(9), { project: film(9, '甲', '乙'), revision: 1 });
+        source.saved.set(uuid(8), { project: film(8, '子', '甲', '乙'), revision: 1 });
+        const page = await rig(source, true);
+        await page.press('打开 甲');
+        await page.press('只配这一段，第 1 个镜头');
+        const release = hold(platform, '乙');
+        await page.press('生成配音（1 段，共 2 积分）');
+        await page.press('先停下');
+        release();
+        await page.press('返回全部成片');
+        // 只是在核对：核对完也许就换走了，先不动这一份
+        page.fixture.componentRef.setInput('paused', true);
+        await page.settle();
+        const calls = platform.calls.length;
+        await page.press('打开 子');
+        expect(page.shots()[1].textContent).not.toContain('已有配音');
+        await wait(page, true);
+        expect(page.shots()[1].textContent).toContain('已有配音');
+        expect(page.shots()[2].textContent).not.toContain('已有配音');
+        expect(platform.calls).toHaveLength(calls);
+        await wait(page, false);
+        expect(page.shots()[2].textContent).toContain('已有配音');
+        expect(platform.submitted()).toEqual(['甲', '乙']);
+      });
     });
 
     describe('键盘焦点', () => {

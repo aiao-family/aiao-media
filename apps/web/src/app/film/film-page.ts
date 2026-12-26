@@ -108,6 +108,8 @@ export class FilmPage implements OnDestroy {
   readonly authReady = input(false);
   /** 正在核对本机工作区，先不能提交配音。 */
   readonly paused = input(false);
+  /** 要用户先换本机工作区才能提交时的说明；只是在核对时是空的。 */
+  readonly switchReason = input('');
   /** 已经核对完的账号。 */
   readonly relayAccount = input<string | null>(null);
   readonly accountNotice = input('');
@@ -223,10 +225,11 @@ export class FilmPage implements OnDestroy {
       this.relayAccount();
       this.session();
       const id = narrated();
-      const paused = this.paused();
+      this.paused();
+      this.switchReason();
       untracked(() => {
         if (!id) voices?.setAside();
-        else if (!paused) void voices?.resume();
+        else void voices?.resume();
       });
     });
     effect(() => {
@@ -557,6 +560,7 @@ export class FilmPage implements OnDestroy {
           appSessionRequired: this.appSessionRequired,
           authReady: this.authReady,
           paused: this.paused,
+          switchReason: this.switchReason,
           account: this.relayAccount,
           signInState: this.signInState,
           project: this.project,

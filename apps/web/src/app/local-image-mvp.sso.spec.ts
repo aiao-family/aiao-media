@@ -2315,6 +2315,84 @@ describe('正在导出成片时换账号、换副本', () => {
     expect(notify).not.toHaveBeenCalledWith(expect.stringContaining('甲'));
   });
 
+  describe('打开着的是没归属的副本，登录的人换了', () => {
+    /** 甲在没归属的副本里写东西、导出，看着一张大图；这时登录的换成了乙。 */
+    async function handedOver(...profiles: WorkspaceProfile[]) {
+      const r = await open({ state: signedIn(accountA), profiles: [unbound(local), ...profiles] });
+      const { end } = exporting(r);
+      const notify = vi.spyOn(r.component as never, 'notify');
+      r.component.viewer.set({ work: { prompt: '甲的图片' } } as never);
+      await r.publish(signedOut);
+      expect(r.component.viewer()).not.toBeNull();
+      await r.publish(signedIn(accountB));
+      return { r, end, notify };
+    }
+
+    it('乙有自己的一份：甲的内容马上收起来，结束以后不等乙点就换，不提甲的片名', async () => {
+      const { r, end, notify } = await handedOver(unsynced(accountB, origin, second));
+      expect(r.component.viewer()).toBeNull();
+      expect(now(r)).toEqual({ current: local, selected: local, hidden: true, waiting: true });
+      expect(r.component.heldNotice()).toMatch(/结束.*自动换过去/);
+      await r.publish(signedIn(accountB));
+      expect(now(r)).toEqual({ current: local, selected: local, hidden: true, waiting: true });
+      await end();
+      expect(now(r)).toEqual({ current: second, selected: second, hidden: false, waiting: false });
+      expect(notify).not.toHaveBeenCalledWith(expect.stringContaining('甲'));
+    });
+
+    it('导出还没结束，甲又登录回来：接着看自己的，不用换', async () => {
+      const { r, end } = await handedOver(unsynced(accountB, origin, second));
+      await r.publish(signedIn(accountA));
+      expect(now(r)).toEqual({ current: local, selected: local, hidden: false, waiting: false });
+      await end();
+      expect(now(r)).toEqual({ current: local, selected: local, hidden: false, waiting: false });
+    });
+
+    it('甲等着换的时候换成了乙：也不等乙点', async () => {
+      const r = await open({
+        state: signedOut,
+        profiles: [unbound(local), unsynced(accountA, origin, second), unsynced(accountB, origin, third)]
+      });
+      const { end } = exporting(r);
+      await r.publish(signedIn(accountA));
+      await end();
+      expect(now(r)).toEqual({ current: local, selected: local, hidden: false, waiting: true });
+      await r.publish(signedIn(accountB));
+      expect(now(r)).toEqual({ current: third, selected: third, hidden: false, waiting: false });
+    });
+
+    it('乙没有自己的一份：没归属的副本谁都能打开，和没在导出时一样', async () => {
+      const { r, end } = await handedOver();
+      const same = { current: local, selected: local, hidden: false, waiting: false };
+      expect(now(r)).toEqual(same);
+      await end();
+      expect(now(r)).toEqual(same);
+    });
+
+    it('乙接着用了这一份，别的窗口再换走：在用的是乙，等乙点了才换', async () => {
+      const { r, end } = await handedOver(unbound(second));
+      await elsewhere(r, second);
+      const waiting = { current: local, selected: second, hidden: false, waiting: true };
+      expect(now(r)).toEqual(waiting);
+      await end();
+      expect(now(r)).toEqual(waiting);
+    });
+
+    it('甲退出以后没登录就换到另一份，乙在那里登录：不算甲在用，等乙点了才换', async () => {
+      const r = await open({
+        state: signedIn(accountA),
+        profiles: [unbound(local), unbound(second), unsynced(accountB, origin, third)]
+      });
+      await r.publish(signedOut);
+      await r.component.selectWorkspace(second);
+      await settle();
+      const { end } = exporting(r);
+      await r.publish(signedIn(accountB));
+      await end();
+      expect(now(r)).toEqual({ current: second, selected: second, hidden: false, waiting: true });
+    });
+  });
+
   it('换成另一个账号，导出结束时还有别的操作在跑：做完以后自己换', async () => {
     const r = await open({
       state: signedIn(accountA),
@@ -2419,6 +2497,184 @@ describe('正在导出成片时换账号、换副本', () => {
     expect(now(r)).toEqual({ current: remoteId, selected: remoteId, hidden: false, waiting: false });
   });
 
+  describe.each([
+    {
+      where: '统一登录，选没归属的',
+      config: deployment,
+      state: signedIn(accountA),
+      profiles: [unsynced(accountA, origin, local), unbound(second), unsynced(accountA, origin, third)]
+    },
+    {
+      where: '独立部署，选另一份自己的',
+      config: selfHosted,
+      state: signedOut,
+      profiles: [unbound(local), unsynced(accountA, origin, second), unsynced(accountA, origin, third)]
+    }
+  ])('等着换的时候选了一份，账号还没核对完：打开选的那一份，不是账号默认的（$where）', page => {
+    async function waiting() {
+      const r = await open(page);
+      const { end } = exporting(r);
+      if (page.state === signedOut) await r.publish(signedIn(accountA));
+      else {
+        await elsewhere(r, third);
+        // 令牌续期要再核对一次账号，核对不完
+        await r.publish(signedIn(accountA));
+      }
+      await end();
+      expect(now(r)).toMatchObject({ current: local, waiting: true });
+      return r;
+    }
+    const chosen = { current: second, selected: second, hidden: false, waiting: false };
+
+    it('在账号窗口里选', async () => {
+      const r = await waiting();
+      await r.component.selectWorkspace(second);
+      await settle();
+      expect(now(r)).toEqual(chosen);
+      expect(r.component.relayAccount()).toBe(accountA);
+    });
+
+    it('在别的窗口选，这边点「现在换过去」', async () => {
+      const r = await waiting();
+      await elsewhere(r, second);
+      expect(now(r)).toMatchObject({ current: local, waiting: true });
+      await switchNow(r);
+      expect(now(r)).toEqual(chosen);
+      expect(r.component.relayAccount()).toBe(accountA);
+    });
+  });
+
+  describe('等着换的时候去接入旧副本，没有接入', () => {
+    const old = '10000000-0000-4000-8000-000000000004';
+    const config = { ...deployment, previousDataOrigin: previousOrigin };
+    const declined = '没有接入，旧副本仍留在这台设备上。';
+    const waiting = { current: local, selected: local, hidden: false, waiting: true };
+
+    beforeEach(() => void vi.spyOn(document, 'hasFocus').mockReturnValue(true));
+
+    it('等的是账号的那一份，答了「否」：不顺带换过去，点了才换', async () => {
+      const profiles = [unbound(local), unsynced(accountA, origin, second), unsynced(accountA, previousOrigin, old)];
+      const r = await open({ config, profiles, state: signedOut });
+      const { end } = exporting(r);
+      vi.spyOn(window, 'confirm').mockReturnValue(false);
+      await r.publish(signedIn(accountA));
+      await end();
+      expect(now(r)).toEqual(waiting);
+      await r.component.adoptPreviousWorkspace(old);
+      await settle();
+      expect(now(r)).toEqual(waiting);
+      expect(r.component.authMessage()).toBe(declined);
+      expect(r.component.mediaPaused()).toBe(true);
+      await switchNow(r);
+      expect(now(r)).toEqual({ current: second, selected: second, hidden: false, waiting: false });
+    });
+
+    it('等的是别的窗口换的那一份，答了「否」：不顺带换过去；那边换回来就不用等了', async () => {
+      const r = await open({
+        config,
+        state: signedIn(accountA),
+        profiles: [...ownCopies.profiles, unsynced(accountA, previousOrigin, old)]
+      });
+      const { end } = exporting(r);
+      vi.spyOn(window, 'confirm').mockReturnValue(false);
+      await elsewhere(r, second);
+      await end();
+      await r.component.adoptPreviousWorkspace(old);
+      await settle();
+      expect(now(r)).toEqual({ ...waiting, selected: second });
+      expect(r.component.authMessage()).toBe(declined);
+      await elsewhere(r, local);
+      expect(now(r)).toEqual({ ...waiting, waiting: false });
+    });
+
+    it('和远端对不上，或者还在核对时别的窗口又换了：也不顺带换过去', async () => {
+      const remote = vi.spyOn(ProductClient.prototype, 'ownWorkspace');
+      const r = await open({
+        config,
+        state: signedIn(accountA),
+        profiles: [...ownCopies.profiles, account(accountA, previousOrigin, old)]
+      });
+      const { end } = exporting(r);
+      await elsewhere(r, second);
+      await end();
+      const answer = deferred<never>();
+      remote.mockReset().mockReturnValue(answer.promise);
+      const adopting = r.component.adoptPreviousWorkspace(old);
+      await settle();
+      await elsewhere(r, third);
+      expect(now(r)).toEqual({ ...waiting, selected: third });
+      answer.resolve({ id: taskId, owner_id: accountA } as never);
+      await adopting;
+      await settle();
+      expect(now(r)).toEqual({ ...waiting, selected: third });
+      expect(r.component.authMessage()).toContain('对不上');
+    });
+  });
+
+  it.each(['导出途中', '导出结束以后'])('%s别的窗口换走又换回来，中间令牌续过期：不用换了，也不再等', async when => {
+    const r = await open(ownCopies);
+    const { end } = exporting(r);
+    ready(r);
+    await elsewhere(r, second);
+    if (when === '导出结束以后') await end();
+    await r.publish(signedIn(accountA));
+    expect(now(r)).toMatchObject({ current: local, waiting: true });
+    await elsewhere(r, local);
+    if (when === '导出途中') await end();
+    expect(now(r)).toEqual({ current: local, selected: local, hidden: false, waiting: false });
+    expect([r.component.mediaPaused(), r.component.canGenerate()]).toEqual([false, true]);
+    expect(r.openStore).toHaveBeenCalledOnce();
+  });
+
+  it('独立部署，用的不是账号默认的那一份：别的窗口换走又换回来，还用这一份，不再等', async () => {
+    const r = await open({
+      config: selfHosted,
+      state: signedIn(accountA),
+      profiles: [unsynced(accountA, origin, local), unsynced(accountA, origin, second)]
+    });
+    await r.component.selectWorkspace(local);
+    await settle();
+    expect(now(r)).toMatchObject({ current: local, waiting: false });
+    const { end } = exporting(r);
+    await elsewhere(r, second);
+    await r.publish(signedIn(accountA));
+    await end();
+    await elsewhere(r, local);
+    expect(now(r)).toEqual({ current: local, selected: local, hidden: false, waiting: false });
+  });
+
+  it('目录里选着的是另一个账号的副本，自己打不开：没有要换的，不留着点了没用的提示', async () => {
+    const r = await open({
+      state: signedIn(accountA),
+      profiles: [unsynced(accountA, origin, local), unsynced(accountB, origin, second)]
+    });
+    const { end } = exporting(r);
+    ready(r);
+    await r.publish(signedOut);
+    await r.publish(signedIn(accountB));
+    await elsewhere(r, second);
+    await r.publish(signedOut);
+    await r.publish(signedIn(accountA));
+    expect(now(r)).toEqual({ current: local, selected: second, hidden: false, waiting: false });
+    await end();
+    expect(now(r)).toEqual({ current: local, selected: second, hidden: false, waiting: false });
+    expect([r.component.mediaPaused(), r.component.canGenerate()]).toEqual([false, true]);
+  });
+
+  it('等着换的时候说清先做什么，核对时不这么说', async () => {
+    const r = await open(ownCopies);
+    const { end } = exporting(r);
+    expect(r.component.switchReason()).toBe('');
+    await elsewhere(r, second);
+    expect(r.component.switchReason()).toMatch(/正在导出视频.*结束或取消以后.*「现在换过去」/);
+    await end();
+    expect(r.component.switchReason()).toMatch(/^请先点页面最上面的「现在换过去」/);
+    await switchNow(r);
+    expect(r.component.switchReason()).toBe('');
+    r.component.workspaceChecking.set(true);
+    expect([r.component.mediaPaused(), r.component.switchReason()]).toEqual([true, '']);
+  });
+
   it('刚登录还没换时自己选了一份：账号接着核对完，不再等', async () => {
     const r = await open({
       state: signedOut,
@@ -2491,8 +2747,17 @@ describe('正在导出成片时换账号、换副本', () => {
     await settle();
     expect(film.checkpoint).not.toHaveBeenCalled();
     expect([reload.mock.calls.length, now(r).waiting]).toEqual([0, true]);
+    // 那边换了回来就不用等了，再换过去还是要等
+    await elsewhere(r, local);
+    expect(now(r).waiting).toBe(false);
+    const again = exporting(r);
+    localStorage.setItem(profileKey, other);
+    r.component.onWorkspaceChanged(new StorageEvent('storage', { key: profileKey, newValue: other }));
+    await settle();
+    await again.end();
+    expect([reload.mock.calls.length, now(r).waiting]).toEqual([0, true]);
     await switchNow(r);
-    expect(film.checkpoint).toHaveBeenCalled();
+    expect(again.film.checkpoint).toHaveBeenCalled();
     expect([reload.mock.calls.length, now(r).waiting]).toEqual([1, false]);
     expect(r.component.toast()).not.toContain('尚未完成');
   });

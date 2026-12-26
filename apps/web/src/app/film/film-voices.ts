@@ -44,8 +44,10 @@ export interface FilmVoicesPage {
   appSessionRequired(): boolean;
   /** 已经登录，可以用平台的能力。 */
   authReady(): boolean;
-  /** 正在核对本机工作区，先不能提交。 */
+  /** 正在核对本机工作区，或者要用户先换过去，先不能提交。 */
   paused(): boolean;
+  /** 要用户先换过去时的说明；只是在核对时是空的。 */
+  switchReason(): string;
   /** 已经核对完的账号。 */
   account(): string | null;
   signInState(): SignInState;
@@ -69,6 +71,8 @@ interface VoiceRun {
   readonly capability: TextToSpeechCapability;
   readonly userId: string;
   readonly signal: AbortSignal;
+  /** 这一批里提交出去的文案。说「没有扣积分」要照它来：声音、文案途中都可能改掉，从工程里看不出来。 */
+  readonly submitted: Set<string>;
 }
 
 /** 旧版的配音任务没有记语言和语速，对不上，不算。 */
@@ -218,7 +222,7 @@ export class FilmVoices {
   /** 现在不能生成的原因，能生成时是空的。 */
   readonly blocked = computed(() => {
     if (!this.page.authReady()) return '登录平台账号后才能生成配音，每段扣一次积分。';
-    if (this.page.paused()) return '正在核对本机工作区，核对完就能生成配音。';
+    if (this.page.paused()) return this.page.switchReason() || '正在核对本机工作区，核对完就能生成配音。';
     if (this.batch() && !this.generating()) return '另一个成片的配音还在生成，做完就能在这里生成。';
     const catalog = this.catalog();
     if (!catalog) return this.catalogProblem() || '正在读取可用的声音…';
@@ -279,13 +283,22 @@ export class FilmVoices {
     if (capability) this.chooseModel(capability);
   }
 
-  /** 打开工程、账号核对完时调用：用上已经存好的，再接着取没取完的。不会提交新的。 */
+  /**
+   * 打开工程、账号核对完时调用：用上已经存好的，再接着取没取完的。不会提交新的。
+   * 等用户换本机工作区时只用上已经存好的，不去平台取；只是在核对时什么都不做，核对完会再来一次。
+   */
   async resume(): Promise<void> {
     const projectId = this.projectId();
     if (projectId !== this.opened) {
       this.opened = projectId;
       this.problem.set('');
+      this.notice.set('');
       this.refusals.set(new Map());
+    }
+    if (this.page.paused()) {
+      // 正在取的让它取完；正在生成的，做完这一段再看
+      if (this.page.switchReason() && !this.fetching()) await this.retrieve(() => undefined);
+      return;
     }
     // 接着取的时候，「已停下」就过时了
     this.notice.set('');
@@ -427,7 +440,7 @@ export class FilmVoices {
       this.useStored();
       this.checked.set(projectId);
       const tried = new Set<string>();
-      for (;;) {
+      while (!this.page.paused()) {
         const task = this.unfetched().find(item => !tried.has(item.id));
         if (!task) break;
         if (!tried.size) started();
@@ -466,7 +479,7 @@ export class FilmVoices {
     if (this.unfetched().length) this.resumeLater = true;
     if (!this.textsOf(shotId).length) {
       this.notice.set(
-        reused || this.voiced(shotId) ?
+        this.voiced(shotId) || (reused && !shotId) ?
           '已经用上以前生成的配音，没有扣积分。'
         : '别处已经提交过这些配音，这次没有再提交，也没有扣积分。'
       );
@@ -488,7 +501,14 @@ export class FilmVoices {
     if (!credits) return;
     const { available } = credits.account;
     if (available < total) throw new Error(`可用积分不足：这次需要 ${total} 积分，现在可用 ${available} 积分。`);
-    await this.submitAll(texts, { projectId, speaker, capability, userId: access.userId, signal });
+    await this.submitAll(texts, {
+      projectId,
+      speaker,
+      capability,
+      userId: access.userId,
+      signal,
+      submitted: new Set()
+    });
   }
 
   private async submitAll(texts: readonly string[], run: VoiceRun): Promise<void> {
@@ -508,23 +528,28 @@ export class FilmVoices {
   }
 
   /** 做完了，但有的文案途中改掉或删掉了：说明有几段没有生成。 */
-  private explainDropped(texts: readonly string[], { projectId, signal }: VoiceRun): void {
+  private explainDropped(texts: readonly string[], run: VoiceRun): void {
     const project = this.page.project();
-    if (signal.aborted || project?.id !== projectId) return;
+    if (run.signal.aborted || project?.id !== run.projectId) return;
     const used = new Set(project.shots.map(shot => shot.text.trim()));
-    const dropped = texts.filter(text => !used.has(text) && !this.stored(text) && !this.find(text)).length;
+    const dropped = this.unmade(texts, run).filter(text => !used.has(text)).length;
     if (!dropped) return;
     const again = this.needed().length ? '请看过最新的内容，再点一次。' : '';
     this.notice.set(`有 ${dropped} 段的文案已经改过或删掉，没有生成，也没有扣积分。${again}`);
   }
 
   /** 停在半路：说明还有几段没有提交。关掉了，或者已经打开别的工程，就不说。 */
-  private explainRest(texts: readonly string[], { projectId, signal }: VoiceRun): void {
-    if (this.lifetime.signal.aborted || this.projectId() !== projectId) return;
-    const left = texts.filter(text => !this.stored(text) && !this.find(text)).length;
+  private explainRest(texts: readonly string[], run: VoiceRun): void {
+    if (this.lifetime.signal.aborted || this.projectId() !== run.projectId) return;
+    const left = this.unmade(texts, run).length;
     const rest = left ? `还有 ${left} 段没有生成，也没有扣积分。` : '';
-    if (signal.aborted) this.notice.set(`已停下。提交过的以后可以接着取回，不会重复扣积分。${rest}`);
+    if (run.signal.aborted) this.notice.set(`已停下。提交过的以后可以接着取回，不会重复扣积分。${rest}`);
     else this.problem.update(reason => `${reason}${rest}`);
+  }
+
+  /** 既没有在这一批里提交过，也没有别处做的。 */
+  private unmade(texts: readonly string[], { submitted }: VoiceRun): string[] {
+    return texts.filter(text => !submitted.has(text) && !this.stored(text) && !this.find(text));
   }
 
   /** 提交一段，等它做完。返回要不要接着做下一段。 */
@@ -544,6 +569,7 @@ export class FilmVoices {
     this.waiting.set(id, this.wanting(text));
     this.refusals.update(refusals => new Map([...refusals].filter(([key]) => key !== text)));
     this.spent = true;
+    run.submitted.add(text);
     const refused = await this.until(
       signal,
       this.runner.exclusively(id, signal, () => this.runner.generate(this.store, request, submission, access, signal))
@@ -552,6 +578,8 @@ export class FilmVoices {
       return 'replaced' as const;
     });
     if (signal.aborted) return false;
+    // 没有发出去，或者平台没有接单
+    if (refused === 'replaced' || refused === 'refused') run.submitted.delete(text);
     // 登记以后、发送之前，别处又登记了同一句：这边什么都没发出去，重新看一遍由谁来做
     if (refused === 'replaced') return this.submit(text, run);
     if (refused === 'refused') await this.adoptUpdated(run, text);
@@ -593,7 +621,7 @@ export class FilmVoices {
     await this.refresh(signal);
     const project = this.page.project();
     if (project?.id !== projectId) throw new Error('打开了另一个工程，剩下的没有提交。');
-    if (this.page.paused()) throw new Error('正在核对本机工作区，请稍后再点一次。');
+    if (this.page.paused()) throw new Error(this.page.switchReason() || '正在核对本机工作区，请稍后再点一次。');
     if (!project.narration) throw new Error(unvoiced);
     const now = this.speaker();
     if (!now || !sameSpeaker(now, speaker)) throw new Error('工程的声音已经换过。');

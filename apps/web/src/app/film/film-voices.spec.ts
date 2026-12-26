@@ -54,6 +54,7 @@ describe('按镜头配音', () => {
     const page = {
       authReady: signal(true),
       paused: signal(false),
+      switchReason: signal(''),
       account: signal<string | null>('user'),
       userId: 'user',
       /** 存工程，和页面一样在提交之前调用。 */
@@ -71,6 +72,7 @@ describe('按镜头配音', () => {
       appSessionRequired: () => false,
       authReady: page.authReady,
       paused: page.paused,
+      switchReason: page.switchReason,
       account: page.account,
       signInState: () => ({ available: true, disconnected: false, joint: false, signedOut: false, refusal: '' }),
       project: current,
@@ -631,6 +633,22 @@ describe('按镜头配音', () => {
       expect(states()).toEqual(['ready']);
       expect(voices.problem()).toBe('');
     });
+  });
+
+  it('登记被别处换掉，这时又先不能提交：这一段没有发出去，算在没有扣积分的里面', async () => {
+    const platform = fakePlatform();
+    const { voices, source, page } = await open(film(1, '甲', '乙'));
+    const { createMediaSubmission, markMediaSubmissionSent, discardUnsentMediaSubmission } = source.calls;
+    const mark = markMediaSubmissionSent.getMockImplementation()!;
+    markMediaSubmissionSent.mockImplementationOnce(async key => {
+      const [{ request }] = source.book.submissions;
+      await discardUnsentMediaSubmission((await createMediaSubmission(request)).key);
+      page.paused.set(true);
+      return mark(key);
+    });
+    await voices.generate();
+    expect(platform.submitted()).toEqual([]);
+    expect(voices.problem()).toBe('正在核对本机工作区，请稍后再点一次。还有 2 段没有生成，也没有扣积分。');
   });
 
   it('后台标签页的音频列表晚到：照本机现在存着的用，不再买一次', async () => {

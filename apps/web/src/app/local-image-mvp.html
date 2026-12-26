@@ -162,7 +162,7 @@
         <span class="sync-label" role="status">{{ syncActive() ? '同步中' : syncLabel() }}</span>
       </summary>
       <div class="sync-panel">
-        <p>{{ sync().message || (syncActive() ? '正在后台同步，本机图片仍可浏览和下载。' : syncLabel()) }}</p>
+        <p>{{ accountSync().message || (syncActive() ? '正在后台同步，本机图片仍可浏览和下载。' : syncLabel()) }}</p>
         @if (imageUploads()) {
           <p>正在同步 {{ imageUploads() }} 张原图。</p>
         }
@@ -564,9 +564,13 @@
         @if (relayNotice() || (error() && !panelError())) {
           <p class="inline-alert" role="alert">{{ relayNotice() || error() }}</p>
         }
+        @if (switchReason()) {
+          <p class="inline-alert" id="switch-reason">{{ switchReason() }}</p>
+        }
         <button
           class="primary generate-button"
           [attr.aria-busy]="sending()"
+          [attr.aria-describedby]="switchReason() ? 'switch-reason' : null"
           [disabled]="!canGenerate()"
           (click)="generate()"
         >
@@ -714,6 +718,7 @@
         [showOperationTabs]="false"
         [signInState]="signInState()"
         [store]="mediaStore()"
+        [switchReason]="switchReason()"
         [workspaceKey]="currentProfileId()"
       />
     } @placeholder {
@@ -741,6 +746,7 @@
         [relayAccount]="relayAccount()"
         [signInState]="signInState()"
         [store]="mediaStore()"
+        [switchReason]="switchReason()"
         (creditsChanged)="refreshCredits()"
         (exportEnded)="filmEnded($event)"
         (openLibrary)="navigate('library', $event)"
@@ -1798,8 +1804,8 @@
           @if (lastSyncedAt()) {
             <p>最近成功：{{ lastSyncedAt() }}</p>
           }
-          @if (sync().message) {
-            <p class="notice" role="status">{{ sync().message }}</p>
+          @if (accountSync().message) {
+            <p class="notice" role="status">{{ accountSync().message }}</p>
           }
           @if (targetKind() === 'platform' && syncInitialized()) {
             <article class="notice" aria-label="图片原图同步">
@@ -1945,7 +1951,7 @@
               }
             </article>
           }
-          @if (sync().confirmation; as confirmation) {
+          @if (accountSync().confirmation; as confirmation) {
             <p>
               {{
                 confirmation.newCopy ? '此账号已有同步工作区，将打开独立本机副本；当前内容保留。'
@@ -1998,7 +2004,7 @@
               </button>
             </div>
           }
-          @for (conflict of sync().conflicts; track conflict.id) {
+          @for (conflict of accountSync().conflicts; track conflict.id) {
             <article class="notice">
               <h3>
                 {{
