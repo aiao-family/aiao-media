@@ -34,7 +34,10 @@ const phases: Record<FilmExportPhase, string> = {
         <span>{{ percent() }}%</span>
         <button class="secondary sm" (click)="cancel()" type="button">取消导出</button>
       </div>
-      <p>可以继续编辑或去别的页面，改动不会进入这一条。请不要关闭这个标签页。</p>
+      <p>
+        可以继续编辑或去本站别的页面，改动不会进入这一条。请让这个页面一直留在屏幕上：关闭就没了，最小化、
+        切到别的标签页或被完全挡住，会很慢，也可能失败。
+      </p>
     } @else if (issues(); as issues) {
       <button
         class="primary"

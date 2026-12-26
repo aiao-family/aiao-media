@@ -25,12 +25,15 @@ export function filmGapMessage(gaps: readonly FilmGap[], native: boolean = nativ
     : `这个浏览器${reason}，不能导出成片。请用 Mac 或 Windows 电脑上最新的 Chrome 或 Edge。`;
 }
 
-function explain(error: unknown): string {
+/** `hidden` 是导出时页面被收起或完全挡住过。macOS 会把这样的页面放得很慢，编码器等不到就报错。 */
+function explain(error: unknown, hidden: boolean): string {
   if (error instanceof FilmGapError) return filmGapMessage(error.gaps);
   const { name, message } = error as Error;
   if (error instanceof FilmSpaceError || name === 'QuotaExceededError')
     return '本机空间不足，成片没有写完，已经清掉。清理一些空间后可以再导出，工程没有受影响。';
   if (name === 'LocalMediaError') return message;
+  if (hidden)
+    return `没有导出成功：导出时这个页面被收起或挡住过，系统会把它放慢。请让页面一直留在屏幕上，再试一次。工程没有受影响。（${message}）`;
   return `没有导出成功，工程没有受影响，可以再试一次。（${message}）`;
 }
 
@@ -76,6 +79,9 @@ export class FilmExporter {
     this.finished.set(null);
     this.ratio.set(0);
     this.phase.set('checking');
+    let hidden = document.hidden;
+    const watch = () => (hidden ||= document.hidden);
+    document.addEventListener('visibilitychange', watch);
     try {
       const film = { id: crypto.randomUUID(), title, frame: project.frame, frameCount: timeline.frameCount };
       const saved = await this.store.saveFilm(
@@ -100,8 +106,9 @@ export class FilmExporter {
       this.finished.set(saved);
     } catch (error) {
       if (signal.aborted) this.notice.set('已取消导出，没有留下文件。');
-      else this.problem.set(explain(error));
+      else this.problem.set(explain(error, hidden));
     } finally {
+      document.removeEventListener('visibilitychange', watch);
       this.phase.set('idle');
     }
   }

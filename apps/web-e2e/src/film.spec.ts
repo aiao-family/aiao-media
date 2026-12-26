@@ -338,10 +338,15 @@ test('按镜头配音：确认后才提交，失败的单独重试，中途关�
 
   await shots.nth(1).getByLabel('文案，同时是字幕').fill('第二句改了');
   await expect(shots.nth(1)).toContainText('配音以后改过文案');
+  // 导出前也会提示，改回以后就不再拦
+  const exporting = page.getByRole('button', { name: '导出视频' });
+  await expect(exporting).toBeDisabled();
+  await expect(exporting).toHaveAccessibleDescription(/第 2 个镜头的文案改过，和配音对不上/);
   await expect(shots.nth(0)).toContainText('已有配音');
   await expect(shots.nth(2)).toContainText('已有配音');
   await page.getByRole('button', { name: '改回第 2 个镜头的文案' }).click();
   await expect(page.getByText('配音都做好了。')).toBeVisible();
+  await expect(exporting).not.toHaveAccessibleDescription(/和配音对不上/);
   expect(submitted).toHaveLength(4);
 });
 

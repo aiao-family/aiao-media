@@ -377,6 +377,7 @@ describe('成片工程页面', () => {
       const page = await openFilm();
       await page.press('导出视频');
       expect(page.element.textContent).toContain('正在检查这台设备');
+      expect(page.element.textContent).toContain('请让这个页面一直留在屏幕上');
       runs[0].ratio(0.426);
       await page.settle();
       expect(page.element.querySelector('progress')!.value).toBeCloseTo(0.426);

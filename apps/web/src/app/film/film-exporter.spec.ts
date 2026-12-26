@@ -98,6 +98,32 @@ describe('导出一条成片', () => {
     expect(page.exporter.finished()).toBeNull();
   });
 
+  it('导出时页面被收起过，失败时说明要让页面留在屏幕上；没被收起就不提', async () => {
+    const page = rig();
+    let { done } = await page.begin();
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    document.dispatchEvent(new Event('visibilitychange'));
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event('visibilitychange'));
+    page.fail(new Error('Encoding task did not complete'));
+    await done;
+    expect(page.exporter.problem()).toMatch(/收起或挡住.*留在屏幕上.*再试一次/);
+    // 原因已经清楚的不改口
+    done = page.exporter.start(project, '第一句');
+    await vi.waitFor(() => expect(page.run).toHaveBeenCalledTimes(2));
+    hidden.mockReturnValue(true);
+    document.dispatchEvent(new Event('visibilitychange'));
+    page.fail(new FilmSpaceError());
+    await done;
+    expect(page.exporter.problem()).toContain('空间不足');
+    hidden.mockReturnValue(false);
+    done = page.exporter.start(project, '第一句');
+    await vi.waitFor(() => expect(page.run).toHaveBeenCalledTimes(3));
+    page.fail(new Error('encoder crashed'));
+    await done;
+    expect(page.exporter.problem()).not.toContain('留在屏幕上');
+  });
+
   it('图片读不出来就不开始编码', async () => {
     const page = rig();
     page.source.works.next([]);

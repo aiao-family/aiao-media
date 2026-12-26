@@ -75,7 +75,13 @@ const film = (frame: FilmFrame = '16:9'): FilmProject => {
   shots[1] = { ...shots[1], voice };
   return { ...createFilmProject(uuid(0), shots), frame, speaker };
 };
-const sounds: Record<string, Blob> = { [uuid(20)]: tone(1000, 440), [uuid(21)]: tone(700, 220) };
+/** 一段配音；一段短音乐；一段没有声音的配音，用来单独量说话时的音乐；一段比片子长的音乐。 */
+const sounds: Record<string, Blob> = {
+  [uuid(20)]: tone(1000, 440),
+  [uuid(21)]: tone(700, 220),
+  [uuid(22)]: tone(1000, 0),
+  [uuid(23)]: tone(20_000, 220)
+};
 const port = { assetBlob: async (_: 'audio', jobId: string) => sounds[jobId] };
 
 let store: LocalMediaStore, profileId: string;
@@ -212,6 +218,23 @@ describe.skipIf(gaps.length > 0)('在真实浏览器里导出成片', () => {
     // 片长 4.5 秒，最后两秒淡出
     expect(loudness(scored, 3400, 3600)).toBeCloseTo(level / 2, 1);
     expect(loudness(scored, 4400, 4500)).toBeLessThan(level * 0.1);
+  });
+
+  it('音乐比片子长时截断并淡出，说话时压低', async () => {
+    const project = film();
+    const [first, spoken, last] = project.shots;
+    const quiet = { ...spoken, voice: { ...spoken.voice!, jobId: uuid(22) } };
+    // 说完以后留够时间，量恢复和淡出
+    const shots = [first, quiet, { ...last, durationMs: 5000 }];
+    const heard = await listen(await make({ ...project, shots, music: { jobId: uuid(23) } }));
+    const { startMs, durationMs } = filmTimeline({ ...project, shots }).shots[1].voice!;
+    const endMs = (filmTimeline({ ...project, shots }).frameCount * 1000) / FILM_FPS;
+    const level = (0.55 * 20_000) / 32_768 / Math.SQRT2;
+    expect(loudness(heard, 300, 800)).toBeCloseTo(level, 1);
+    expect(loudness(heard, startMs + 100, startMs + durationMs - 100)).toBeLessThan(level * 0.35);
+    expect(loudness(heard, endMs - 2600, endMs - 2100)).toBeCloseTo(level, 1);
+    expect(loudness(heard, endMs - 100, endMs)).toBeLessThan(level * 0.1);
+    expect(loudness(heard, endMs + 100, endMs + 500)).toBe(0);
   });
 
   it('取消以后不留文件，还可以再导出', async () => {
