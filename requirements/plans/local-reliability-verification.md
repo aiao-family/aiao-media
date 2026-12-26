@@ -49,6 +49,6 @@ pnpm nx run aiao-media:requirements-check
 
 ## 图文成片兼容标记
 
-[MEDIA-US-116](../stories/generation/MEDIA-US-116-image-text-video.md) 的工程存在新表 `local_film_project`，一个工程一行。只打开或列出时标记不变；第一次保存工程前，在工作区锁内先提高为标记 3，写不进标记就不保存工程。新版认识 1、2、3，标记只升不降，之后再保存 JPEG 也不会改回 2。只认识 1、2 的应用按已有守卫拒绝访问，原数据保留，所以有工程的工作区只能使用认识标记 3 的构建。未知标记的回归用例使用 4。
+[MEDIA-US-116](../stories/generation/MEDIA-US-116-image-text-video.md) 的工程存在新表 `local_film_project`，导出的成片登记在 `local_film_work`，都是一条一行。只打开或列出时标记不变；第一次保存工程或成片前，在工作区锁内先提高为标记 3，写不进标记就不保存。新版认识 1、2、3，标记只升不降，之后再保存 JPEG 也不会改回 2。只认识 1、2 的应用按已有守卫拒绝访问，原数据保留，所以有工程或成片的工作区只能使用认识标记 3 的构建。未知标记的回归用例使用 4。
 
 安装版的标记由 `files.rs` 的 `schema` 保存，规则相同。
