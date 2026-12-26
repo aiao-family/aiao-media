@@ -1,5 +1,13 @@
-import { filmMix, gainAt, type FilmProject, type FilmTimeline, type GainPoint } from '@aiao-media/domain/film';
+import {
+  FILM_FPS,
+  filmMix,
+  gainAt,
+  type FilmProject,
+  type FilmTimeline,
+  type GainPoint
+} from '@aiao-media/domain/film';
 import { signal } from '@angular/core';
+import { FILM_CHANNELS, FILM_FRAME_SAMPLES, FILM_SAMPLE_RATE } from './film-format';
 
 /** 读取本机声音要用到的存储，`LocalMediaStore` 就是。 */
 export interface FilmSoundPort {
@@ -76,6 +84,45 @@ export function scheduleFilmSound(
       source.disconnect();
     }
   };
+}
+
+/**
+ * 导出用的声音：按顺序一段一段混，和预览用同一套安排。用到哪段配音才读哪段，长片也不会一次全放进内存。
+ * 读不出来就抛错，不输出缺了声音的成片。
+ */
+export class FilmSoundTrack {
+  private buffers = new Map<string, AudioBuffer>();
+
+  constructor(
+    private readonly port: FilmSoundPort,
+    private readonly project: FilmProject,
+    private readonly timeline: FilmTimeline
+  ) {}
+
+  /** 混出从某一帧起的一段，左声道在前，右声道在后。 */
+  async mix(startFrame: number, frames: number): Promise<Float32Array<ArrayBuffer>> {
+    const length = frames * FILM_FRAME_SAMPLES;
+    const context = new OfflineAudioContext(FILM_CHANNELS, length, FILM_SAMPLE_RATE);
+    const [fromMs, toMs] = [startFrame, startFrame + frames].map(frame => (frame * 1000) / FILM_FPS);
+    const shots = this.timeline.shots.filter(
+      ({ voice }) => voice && voice.startMs < toMs && voice.startMs + voice.durationMs > fromMs
+    );
+    const before = this.buffers;
+    this.buffers = new Map();
+    for (const jobId of filmSoundIds(this.project, { ...this.timeline, shots }))
+      this.buffers.set(jobId, before.get(jobId) ?? (await this.read(context, jobId)));
+    scheduleFilmSound(context, this.project, this.timeline, this.buffers, fromMs);
+    const mixed = await context.startRendering();
+    const samples = new Float32Array(length * FILM_CHANNELS);
+    for (let channel = 0; channel < FILM_CHANNELS; channel++)
+      samples.set(mixed.getChannelData(channel), channel * length);
+    return samples;
+  }
+
+  private async read(context: BaseAudioContext, jobId: string): Promise<AudioBuffer> {
+    const blob = await this.port.assetBlob('audio', jobId);
+    return context.decodeAudioData(await blob.arrayBuffer());
+  }
 }
 
 /** 预览的声音：读取、播放和现在放到哪了。一份本机副本用一个。 */

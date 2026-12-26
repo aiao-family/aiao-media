@@ -35,8 +35,12 @@ export default defineConfig({
       },
       {
         extends: true,
+        // 只有后台线程和测试用到它，跑到一半才发现会让页面重新加载
+        optimizeDeps: { include: ['mediabunny'] },
         test: {
           name: 'aiao-media-browser',
+          // 只有 CI 的 film-export 任务设它：那台机器必须能编码，不能悄悄跳过导出用例
+          provide: { filmExportRequired: !!process.env['AIAO_FILM_EXPORT_REQUIRED'] },
           include: ['src/**/*.browser.test.ts'],
           testTimeout: 30000,
           hookTimeout: 30000,

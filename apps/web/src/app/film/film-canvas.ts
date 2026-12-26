@@ -19,6 +19,9 @@ export interface FilmPicture extends FilmSize {
   source: CanvasImageSource;
 }
 
+/** 预览画在页面里，导出画在后台线程里。 */
+export type FilmContext = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
+
 const BACKGROUND = '#101014';
 /** 只用系统自带的字体，不下载。 */
 const FONT = '"PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif';
@@ -30,23 +33,19 @@ export function filmContext(canvas: HTMLCanvasElement): CanvasRenderingContext2D
   return context;
 }
 
-const setFont = (context: CanvasRenderingContext2D, fontSize: number): void => {
+const setFont = (context: FilmContext, fontSize: number): void => {
   context.font = `600 ${fontSize}px ${FONT}`;
 };
 
 /** 按工程的画幅和样式给一句文案断行，和画出来的一致。 */
-export function filmSubtitleLayout(
-  context: CanvasRenderingContext2D,
-  project: FilmProject,
-  text: string
-): SubtitleLayout {
+export function filmSubtitleLayout(context: FilmContext, project: FilmProject, text: string): SubtitleLayout {
   const { fontSize, maxWidth } = filmSubtitleBox(FILM_STYLES[project.style], project.frame);
   setFont(context, fontSize);
   return layoutSubtitle(text, maxWidth, part => context.measureText(part).width);
 }
 
 /** 完整显示的图片盖不住整个画面，露出的部分补上底色，叠化时才不会透出前一张。 */
-function drawBars(context: CanvasRenderingContext2D, box: FilmRect, size: FilmSize): void {
+function drawBars(context: FilmContext, box: FilmRect, size: FilmSize): void {
   if (box.x > 0) {
     context.fillRect(0, 0, box.x, size.height);
     context.fillRect(box.x + box.width, 0, box.x, size.height);
@@ -57,7 +56,7 @@ function drawBars(context: CanvasRenderingContext2D, box: FilmRect, size: FilmSi
   }
 }
 
-function drawLayer(context: CanvasRenderingContext2D, layer: FilmLayer, picture: FilmPicture, size: FilmSize): void {
+function drawLayer(context: FilmContext, layer: FilmLayer, picture: FilmPicture, size: FilmSize): void {
   const box = placeFilmImage(layer, picture, size);
   context.globalAlpha = layer.opacity;
   context.fillStyle = BACKGROUND;
@@ -66,7 +65,7 @@ function drawLayer(context: CanvasRenderingContext2D, layer: FilmLayer, picture:
   context.globalAlpha = 1;
 }
 
-function drawSubtitle(context: CanvasRenderingContext2D, project: FilmProject, text: string, size: FilmSize): void {
+function drawSubtitle(context: FilmContext, project: FilmProject, text: string, size: FilmSize): void {
   const lines = filmSubtitleLayout(context, project, text).lines.slice(0, FILM_SUBTITLE_MAX_LINES);
   if (!lines.length) return;
   const style = FILM_STYLES[project.style];
@@ -96,7 +95,7 @@ function drawSubtitle(context: CanvasRenderingContext2D, project: FilmProject, t
  * @param picture - 按图片标识取解码好的图片，没有就返回 null，那一块只留底色
  */
 export function drawFilmFrame(
-  context: CanvasRenderingContext2D,
+  context: FilmContext,
   project: FilmProject,
   timeline: FilmTimeline,
   frame: number,
