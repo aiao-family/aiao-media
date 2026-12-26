@@ -212,8 +212,11 @@ Chrome 都是无界面模式。Mac 上同时有别的测试在跑，负载是 8 
 - 画面和编码都在后台线程里做，所以导出时页面照样能操作。离线混音只能在页面里做，后台线程每 10 秒的片子要一段。
 - 成片先写到 `aiao-media-film-parts-<工作区>` 目录，核对是完整的 MP4 以后，才复制进作品目录并登记。有登记就说明文件完整，没有「正在保存」的状态，也不靠改名。没登记的文件在下次打开工作区时清掉，包括浏览器被强行结束时 Chrome 留下的 `.crswap`；有窗口正在导出时不清。
 - 一个工作区同时只能导出一条，另一个窗口会说明原因。
-- 导出时不换本机副本。登录、换账号、切换副本，或者别的窗口换了副本，都先不换，也不记录，等导出结束或取消以后自动补上。原因和「取消导出」显示在每一页的最上面。导入备份和打开备份工作区也会换副本，所以任何一个窗口在导出时都不能做。
-- 导出可以在别的页面等：做完时在当前页面提示一声，图库马上更新。同一个工程可以导出几次，图库里按导出时间分辨。
+- 导出时不换本机副本。账号窗口里的切换副本和接入旧副本不能点，旁边写明原因；启用同步要另开一份副本时也会说明。导入备份和打开备份工作区也会换副本，所以任何一个窗口在导出时都不能做。
+- 登录的账号另有一份，或者别的窗口换了副本，也先不换，导完也不自己换：导出的结果还没看，这时换走就看不到了。原因显示在每一页的最上面，导出时可以取消，导完由用户点「现在换过去」。等着换的时候不能提交新的生成任务，不然任务会留在换走的那一份里，用户会以为没提交成又付一次。换到哪一份按点的时候算，别的窗口后来又换过，就以后来的为准。
+- 换成另一个账号登录时，主区和打开着的大图马上收起来，导出一结束就换到他的那一份。
+- 导出可以在别的页面等：做完、失败或取消时在当前页面提示一声，图库马上更新。登录的是另一个账号时不提示，因为提示里有上一个人写的文案。同一个工程可以导出几次，图库里按导出时间分辨。
+- 导出失败时，缺素材的镜头按文案点名，没写文案的才说是开始导出时的第几个。导出途中可以接着改工程，只说第几个会指到别的镜头上。
 - 声音开头补 2112 个静音采样，解决阶段 A 的第 1 项；结尾少写 1024 个，解决第 6 项，连续 16 种帧数都核对过。
 - **macOS 会把收起来的页面放得很慢。** 系统 WebView 里实测：页面留在屏幕上时，309 秒的成片 78 秒导完；导出 10 秒后收起窗口，网页进程的优先级立刻降到最低，之后几乎停住，最后编码器报错。所以导出时提示让页面留在屏幕上，失败时说明原因。安装版可以关掉这种限制，阶段 C 处理。
 - 工程搬不到别的浏览器，所以缺少编码能力时一进页面就说明，不等到点导出。
@@ -235,7 +238,7 @@ US-111 不列为硬依赖。本故事只用到它的 TTS 链路，不需要音�
 - [`apps/web/src/local-data/film-projects.ts`](../../../apps/web/src/local-data/film-projects.ts)：工程的存储格式；读写入口在 [`browser-media.ts`](../../../apps/web/src/local-data/browser-media.ts)
 - [`apps/web/src/local-data/film-works.ts`](../../../apps/web/src/local-data/film-works.ts)：成片作品的登记、临时文件和完整性核对
 - [`apps/web/src/app/film/`](../../../apps/web/src/app/film/film-page.ts)：工程页面、选图、按镜头配音、选背景音乐、自动保存和预览；画一帧的 `film-canvas.ts` 和混音的 `film-sound.ts` 预览和导出共用
-- 导出也在这个目录：`film-export-issues.ts` 导出前检查，`film-exporter.ts` 和 `film-export-panel.ts` 进度和界面，`film-export-running.ts` 导出时不能换副本的原因，`film-format.ts` 格式和能力检查，`film-encoding.ts`、`film-export.worker.ts` 和 `film-encoder.ts` 后台编码
+- 导出也在这个目录：`film-export-issues.ts` 导出前检查，`film-exporter.ts` 和 `film-export-panel.ts` 进度和界面，`film-export-running.ts` 导出前后不能换副本的原因，`film-format.ts` 格式和能力检查，`film-encoding.ts`、`film-export.worker.ts` 和 `film-encoder.ts` 后台编码
 - [`apps/web/src/app/media-generation/media-task-runner.ts`](../../../apps/web/src/app/media-generation/media-task-runner.ts)：音视频任务的提交、续接和结算，和音视频页共用
 - [`apps/web/src/local-data/local-schema.ts`](../../../apps/web/src/local-data/local-schema.ts)：工作区兼容标记；安装版的标记在 [`files.rs`](../../../apps/desktop/src-tauri/src/files.rs)
 
